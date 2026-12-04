@@ -1223,6 +1223,59 @@ void testMakeUndo(Position& pos, Color side) {
     cout << "All make/undo tests passed.\n";
 }
 
+//draw by 50-move rule
+bool isFiftyMoveDraw(const Position& pos) {
+    return pos.halfmoveClock >= 100;
+}
+
+//draw by insufficient material
+bool isInsufficientMaterial(const Position& pos) {
+    if (pos.whitePawns || pos.blackPawns ||
+        pos.whiteRooks || pos.blackRooks ||
+        pos.whiteQueens || pos.blackQueens) {
+        return false;
+    }
+
+    int whiteKnights =
+        __builtin_popcountll(pos.whiteKnights);
+
+    int blackKnights =
+        __builtin_popcountll(pos.blackKnights);
+
+    int whiteBishops =
+        __builtin_popcountll(pos.whiteBishops);
+
+    int blackBishops =
+        __builtin_popcountll(pos.blackBishops);
+
+    int totalMinor =
+        whiteKnights + blackKnights +
+        whiteBishops + blackBishops;
+
+    if (totalMinor == 0)
+        return true;
+
+    if (totalMinor == 1)
+        return true;
+
+    if (whiteKnights == 0 &&
+        blackKnights == 0) {
+
+        Bitboard bishops =
+            pos.whiteBishops | pos.blackBishops;
+
+        bool allLight =
+            (bishops & 0x55AA55AA55AA55AAULL) == bishops;
+
+        bool allDark =
+            (bishops & 0xAA55AA55AA55AA55ULL) == bishops;
+
+        return allLight || allDark;
+    }
+
+    return false;
+}
+
 
 long long perft(int depth, Position& pos, Color side) {
     // Base case: if we hit the bottom of the tree, this position counts as 1 leaf node

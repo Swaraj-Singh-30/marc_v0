@@ -4,25 +4,31 @@ A bitboard-based chess engine implementation in Python.
 
 ## Project Structure
 ```
-marc_v0/
-├── board/              # Board representation & move generation
-│   ├── board.py       # Board class (bitboards)
-│   ├── move_gen.py    # Move generation logic
-│   └── __init__.py
-├── engine/            # AI & evaluation
-│   ├── evaluation.py  # Position evaluation
-│   ├── minmax.py      # Minimax algorithm
-│   ├── move_ordering.py # Move ordering heuristics
-│   └── __init__.py
-├── interface/         # User interface
-│   ├── gui.py        # GUI implementation
-│   └── __init__.py
-├── tests/             # Testing suite
-│   └── test_moves.py # Piece move testing
-├── main.py           # Main entry point
-├── README.md         # This file
-├── requirements.txt
-└── settings.py
+MARC/
+│
+├── CMakeLists.txt
+│
+├── include/
+│   ├── types.h
+│   ├── position.h
+│   ├── move.h
+│   ├── movegen.h
+│   ├── evaluation.h
+│   ├── search.h
+│   └── zobrist.h
+│
+├── src/
+│   ├── main.cpp
+│   ├── position.cpp
+│   ├── movegen.cpp
+│   ├── evaluation.cpp
+│   ├── search.cpp
+│   └── zobrist.cpp
+│
+└── tests/
+    ├── perft_tests.cpp
+    ├── move_tests.cpp
+    └── position_tests.cpp
 
 ```
 
