@@ -1149,6 +1149,81 @@ bool isInCheck(const Position& pos, Color side) {
     );
 }
 
+enum GameStatus {
+    ONGOING,
+    CHECKMATE,
+    STALEMATE
+};
+
+GameStatus getGameStatus(
+    Position& pos,
+    Color side
+) {
+    vector<Move> moves =
+        getLegalMoves(pos, side);
+
+    if (!moves.empty())
+        return ONGOING;
+
+    if (isInCheck(pos, side))
+        return CHECKMATE;
+
+    return STALEMATE;
+}
+
+bool positionsEqual(
+    const Position& a,
+    const Position& b
+) {
+    return
+        a.whitePawns == b.whitePawns &&
+        a.whiteKnights == b.whiteKnights &&
+        a.whiteBishops == b.whiteBishops &&
+        a.whiteRooks == b.whiteRooks &&
+        a.whiteQueens == b.whiteQueens &&
+        a.whiteKing == b.whiteKing &&
+
+        a.blackPawns == b.blackPawns &&
+        a.blackKnights == b.blackKnights &&
+        a.blackBishops == b.blackBishops &&
+        a.blackRooks == b.blackRooks &&
+        a.blackQueens == b.blackQueens &&
+        a.blackKing == b.blackKing &&
+
+        a.whitePieces == b.whitePieces &&
+        a.blackPieces == b.blackPieces &&
+        a.occupied == b.occupied &&
+
+        a.castlingRights == b.castlingRights &&
+        a.epSquare == b.epSquare &&
+
+        a.halfmoveClock == b.halfmoveClock &&
+        a.fullmoveNumber == b.fullmoveNumber;
+}
+
+void testMakeUndo(Position& pos, Color side) {
+    Position original = pos;
+
+    vector<Move> moves =
+        getLegalMoves(pos, side);
+
+    for (Move move : moves) {
+        makeMove(pos, move, side);
+        undoMove(pos, move, side);
+
+        if (!positionsEqual(pos, original)) {
+            cerr << "MAKE/UNDO FAILURE\n";
+            cerr << "From: " << move.from
+                 << " To: " << move.to << "\n";
+
+            return;
+        }
+    }
+
+    cout << "All make/undo tests passed.\n";
+}
+
+
 long long perft(int depth, Position& pos, Color side) {
     // Base case: if we hit the bottom of the tree, this position counts as 1 leaf node
     if (depth == 0) {
