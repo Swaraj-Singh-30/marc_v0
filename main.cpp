@@ -647,9 +647,11 @@ vector<Move> generateMoves(const Position& pos, Color side) {
 
             // Check destination in the final castled occupancy.
             Bitboard finalOcc =
-                withoutKing |
-                (1ULL << F1) |
-                (1ULL << G1);
+                pos.occupied &
+                ~(1ULL << E1) &
+                ~(1ULL << H1);
+
+            finalOcc |= (1ULL << F1) | (1ULL << G1);
 
             if (!isSquareAttacked(pos, G1, BLACK, finalOcc)) {
                 moveList.push_back({
@@ -667,9 +669,11 @@ vector<Move> generateMoves(const Position& pos, Color side) {
             !isSquareAttacked(pos, D1, BLACK, withoutKing)) {
 
             Bitboard finalOcc =
-                withoutKing |
-                (1ULL << D1) |
-                (1ULL << C1);
+    pos.occupied &
+    ~(1ULL << E1) &
+    ~(1ULL << A1);
+
+finalOcc |= (1ULL << D1) | (1ULL << C1);
 
             if (!isSquareAttacked(pos, C1, BLACK, finalOcc)) {
                 moveList.push_back({
@@ -693,9 +697,11 @@ vector<Move> generateMoves(const Position& pos, Color side) {
             !isSquareAttacked(pos, F8, WHITE, withoutKing)) {
 
             Bitboard finalOcc =
-                withoutKing |
-                (1ULL << F8) |
-                (1ULL << G8);
+    pos.occupied &
+    ~(1ULL << E8) &
+    ~(1ULL << H8);
+
+finalOcc |= (1ULL << F8) | (1ULL << G8);
 
             if (!isSquareAttacked(pos, G8, WHITE, finalOcc)) {
                 moveList.push_back({
@@ -713,9 +719,11 @@ vector<Move> generateMoves(const Position& pos, Color side) {
             !isSquareAttacked(pos, D8, WHITE, withoutKing)) {
 
             Bitboard finalOcc =
-                withoutKing |
-                (1ULL << D8) |
-                (1ULL << C8);
+    pos.occupied &
+    ~(1ULL << E8) &
+    ~(1ULL << A8);
+
+finalOcc |= (1ULL << D8) | (1ULL << C8);
 
             if (!isSquareAttacked(pos, C8, WHITE, finalOcc)) {
                 moveList.push_back({
@@ -1616,147 +1624,41 @@ int evaluate(const Position& pos) {
 }
 
 
-int main(){
-    Position pos;
+int main() {
+    Position pos{};
     Color sideToMove;
 
+    // Starting position
     string startFen =
-    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
     if (!parseFEN(pos, startFen, sideToMove)) {
-        cerr << "Invalid FEN\n";
+        cerr << "Invalid starting FEN\n";
         return 1;
     }
 
-    cout << "--- Starting Position Evaluation ---\n";
-    cout << "Score: " << evaluate(pos) << " (Expected: 0)\n";
-    // printBoard(pos);
-    // cout << "PRINTING AFTER MOVING A PAWN\n";
-    // moveWhitePawn(pos, E2, E4);
-    // printBoard(pos);
-    // White knights starting squares:
-    // B1 = 1
-    // G1 = 6
+    cout << "\n=== STARTING POSITION ===\n";
 
-    // Bitboard whiteKnights = (1ULL << 1) |(1ULL << 6);
-    // cout << "Knight attacks:\n";
-    // Bitboard attacks = knightAttacks(whiteKnights);
-    // printBitboard(attacks);
+    for (int depth = 1; depth <= 5; depth++) {
+        cout << "Depth " << depth << ": "
+             << perft(depth, pos, sideToMove) << '\n';
+    }
 
-    // Bitboard whiteKing = (1ULL << 3) |(1ULL << 6);
-    // cout << "King attacks:\n";
-    // Bitboard attacks = kingAttacks(whiteKing);
-    // printBitboard(attacks);
+    // Kiwipete
+    string kiwipeteFen =
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
 
-    // // 1. Test White Pawn Attacks (e.g., Pawn on D2)
-    // Bitboard d2Pawn = (1ULL << D2);
-    // cout << "White Pawn (D2) attacks:\n";
-    // printBitboard(whitePawnAttacks(d2Pawn));
-
-    // // 2. Test Bishop Attacks (e.g., Bishop on D4, with starting board blockers)
-    // Square bishopSquare = D4;
-    // cout << "Bishop on D4 attacks (considering starting position occupancy):\n";
-    // Bitboard attacks = bishopAttacks(bishopSquare, pos.occupied);
-    // printBitboard(attacks);
-
-    // // 1. Test Rook Attacks from D4
-    // Square rookSquare = D4;
-    // cout << "Rook on D4 attacks:\n";
-    // Bitboard rAttacks = rookAttacks(rookSquare, pos.occupied);
-    // printBitboard(rAttacks);
-
-    // // 2. Test Queen Attacks from D4
-    // Square queenSquare = D4;
-    // cout << "Queen on D4 attacks:\n";
-    // Bitboard qAttacks = queenAttacks(queenSquare, pos.occupied);
-    // printBitboard(qAttacks);
-
-    // cout << "--- Starting Position ---\n";
-    // printBoard(pos);
-
-    // // 1. Generate all initial moves for White
-    // vector<Move> whiteMoves = generateMoves(pos, WHITE);
-    // cout << "Total legal/pseudo-legal moves for White: " << whiteMoves.size() << "\n\n";
-
-    // // 2. Find and execute a specific move (E2 to E4)
-    // Move e2e4;
-    // bool found = false;
-    // for (const auto& m : whiteMoves) {
-    //     if (m.from == E2 && m.to == E4) {
-    //         e2e4 = m;
-    //         found = true;
-    //         break;
-    //     }
-    // }
-
-    // if (found) {
-    //     cout << "Executing E2 -> E4...\n";
-    //     makeMove(pos, e2e4, WHITE);
-    //     printBoard(pos);
-    // }
-    // // 3. See what Black can do next
-    // vector<Move> blackMoves = generateMoves(pos, BLACK);
-    // cout << "Total legal/pseudo-legal moves for Black: " << blackMoves.size() << "\n";
-
-    // string customFen = "4r1k1/8/8/8/8/8/8/4K3 w - - 0 1";
-
-    // cout << "Parsing FEN...\n";
-    // Color sideToMove = parseFEN(pos, customFen);
-    
-    // printBoard(pos);
-    // cout << "Side to move: " << (sideToMove == WHITE ? "White" : "Black") << "\n\n";
-
-    // // Test your legal move generator on this FEN
-    // vector<Move> legalMoves = getLegalMoves(pos, sideToMove);
-    // cout << "Total fully legal moves from this position: " << legalMoves.size() << "\n";
-
-
-    // string customFen = "4r1k1/8/8/8/8/8/8/4K3 w - - 0 1";
-    // Color sideToMove = parseFEN(pos, customFen);
-    
-    // cout << "Running Perft Tests...\n";
-    // cout << "Depth 1 nodes: " << perft(1, pos, sideToMove) << " (Expected: 4)\n";
-    // cout << "Depth 2 nodes: " << perft(2, pos, sideToMove) << "\n";
-    // cout << "Depth 3 nodes: " << perft(3, pos, sideToMove) << "\n";
-
-    // string customFen = "4r1k1/8/8/8/8/8/8/4K3 w - - 0 1";
-    // Color sideToMove = parseFEN(pos, customFen);
-    
-    // cout << "Running Perft Tests...\n";
-    // cout << "Depth 1 nodes: " << perft(1, pos, sideToMove) << " (Expected: 4)\n";
-    // cout << "Depth 2 nodes: " << perft(2, pos, sideToMove) << " (Expected: 58)\n";
-    // cout << "Depth 3 nodes: " << perft(3, pos, sideToMove) << "\n";
-
-    // // 2. Test standard opening book tracking on normal positions
-    // cout << "\nTesting Opening Book matching entries:\n";
-    
-    // string startFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    // checkStandardOpening(startFen);
-    
-    // string afterE4Fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1";
-    // checkStandardOpening(afterE4Fen);
-
-
-    //standard opening starting position
-    // string startFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    // Color sideToMove = parseFEN(pos, startFen);
-    
-    // cout << "Running Standard Start Position Perft Tests\n";
-    // cout << "Depth 1 nodes: " << perft(1, pos, sideToMove) << " (Expected: 20)\n";
-    // cout << "Depth 2 nodes: " << perft(2, pos, sideToMove) << " (Expected: 400)\n";
-    // cout << "Depth 3 nodes: " << perft(3, pos, sideToMove) << " (Expected: 8902)\n";
-
-
-    string whiteWinningFen =
-    "rnb1kbnr/pppppppp/8/8/4Q3/8/PPPP1PPP/RNB1KBNR w KQkq - 0 1";
-
-    if (!parseFEN(pos, whiteWinningFen, sideToMove)) {
-        cerr << "Invalid FEN\n";
+    if (!parseFEN(pos, kiwipeteFen, sideToMove)) {
+        cerr << "Invalid Kiwipete FEN\n";
         return 1;
     }
 
-    cout << "--- White Advantage Position Evaluation ---\n";
-    cout << "Score: " << evaluate(pos) << " centipawns\n";
+    cout << "\n=== KIWI PETE ===\n";
+
+    for (int depth = 1; depth <= 4; depth++) {
+        cout << "Depth " << depth << ": "
+             << perft(depth, pos, sideToMove) << '\n';
+    }
 
     return 0;
 }
