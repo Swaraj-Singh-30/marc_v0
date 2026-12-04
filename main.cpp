@@ -1242,6 +1242,40 @@ long long perft(int depth, Position& pos, Color side) {
     return nodes;
 }
 
+
+//perft regression test
+void dividePerft(
+    Position& pos,
+    Color side,
+    int depth
+) {
+    vector<Move> moves =
+        getLegalMoves(pos, side);
+
+    Color nextSide =
+        (side == WHITE) ? BLACK : WHITE;
+
+    long long total = 0;
+
+    for (Move move : moves) {
+        makeMove(pos, move, side);
+
+        long long nodes =
+            perft(depth - 1, pos, nextSide);
+
+        undoMove(pos, move, side);
+
+        cout << move.from << " -> "
+             << move.to << ": "
+             << nodes << "\n";
+
+        total += nodes;
+    }
+
+    cout << "Total nodes: " << total << "\n";
+}
+
+
 // Moves + attacks
 void moveWhitePawn(Position& pos, Square from, Square to){
     pos.whitePawns &= ~(1ULL << from); // remove it from the previous position
