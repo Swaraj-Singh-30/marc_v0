@@ -5,6 +5,7 @@
 #include <cctype>
 #include <unordered_map>
 #include <stdexcept>
+#include <random>
 
 using namespace std;
 
@@ -68,6 +69,8 @@ struct Position {
 
     int halfmoveClock = 0;
     int fullmoveNumber = 1;
+
+    uint64_t zobristKey = 0;
 };
 
 // Forward declarations for attack generators
@@ -103,7 +106,129 @@ struct Move {
 
     int prevHalfmoveClock = 0;
     int prevFullmoveNumber = 1;
+
+    uint64_t prevZobristKey = 0;
 };
+
+// ============================================
+// ZOBRIST HASHING
+// ============================================
+
+struct ZobristKeys {
+
+    // [color][piece][square]
+    uint64_t piece[2][6][64]{};
+
+    // Castling rights: 0-15
+    uint64_t castling[16]{};
+
+    // En passant target square
+    uint64_t enPassant[64]{};
+
+    // Side to move
+    uint64_t sideToMove = 0;
+
+    ZobristKeys() {
+
+        // Fixed seed ensures reproducible hashes.
+        mt19937_64 rng(0x123456789ABCDEFULL);
+
+        for (int color = 0; color < 2; color++) {
+            for (int pieceType = 0; pieceType < 6; pieceType++) {
+                for (int square = 0; square < 64; square++) {
+                    piece[color][pieceType][square] = rng();
+                }
+            }
+        }
+
+        for (int i = 0; i < 16; i++) {
+            castling[i] = rng();
+        }
+
+        for (int i = 0; i < 64; i++) {
+            enPassant[i] = rng();
+        }
+
+        sideToMove = rng();
+    }
+};
+
+
+// Initialize once and reuse throughout the engine.
+const ZobristKeys& zobristKeys() {
+    static const ZobristKeys keys;
+    return keys;
+}
+
+
+// ============================================
+// CALCULATE HASH FROM COMPLETE POSITION
+// ============================================
+
+uint64_t computeZobristHash(
+    const Position& pos,
+    Color side
+) {
+
+    const auto& z = zobristKeys();
+
+    uint64_t hash = 0;
+
+    const Bitboard* boards[2][6] = {
+
+        {
+            &pos.whitePawns,
+            &pos.whiteKnights,
+            &pos.whiteBishops,
+            &pos.whiteRooks,
+            &pos.whiteQueens,
+            &pos.whiteKing
+        },
+
+        {
+            &pos.blackPawns,
+            &pos.blackKnights,
+            &pos.blackBishops,
+            &pos.blackRooks,
+            &pos.blackQueens,
+            &pos.blackKing
+        }
+    };
+
+    // Hash every piece on every occupied square.
+    for (int color = 0; color < 2; color++) {
+
+        for (int piece = 0; piece < 6; piece++) {
+
+            Bitboard bb = *boards[color][piece];
+
+            while (bb) {
+
+                int square = __builtin_ctzll(bb);
+
+                hash ^= z.piece[color][piece][square];
+
+                bb &= bb - 1;
+            }
+        }
+    }
+
+    // Castling rights.
+    hash ^= z.castling[pos.castlingRights];
+
+    // En passant.
+    if (pos.epSquare != SQ_NONE) {
+        hash ^= z.enPassant[static_cast<int>(pos.epSquare)];
+    }
+
+    // Black to move.
+    if (side == BLACK) {
+        hash ^= z.sideToMove;
+    }
+
+    return hash;
+}
+
 
 
 // Helper functions
@@ -151,6 +276,8 @@ Position createStartingPosition(){
     pos.blackKing;
     
     pos.occupied = pos.whitePieces | pos.blackPieces;
+
+    pos.zobristKey = computeZobristHash(pos, WHITE);
     return pos;
 }
 
@@ -407,6 +534,12 @@ bool parseFEN(
     }
 
     pos = temp;
+
+    pos.zobristKey = computeZobristHash(
+        pos,
+        sideToMove
+    );
+
     return true;
 }
 
@@ -906,6 +1039,8 @@ void makeMove(Position& pos, Move& move, Color side) {
     move.prevHalfmoveClock = pos.halfmoveClock;
     move.prevFullmoveNumber = pos.fullmoveNumber;
 
+    move.prevZobristKey = pos.zobristKey;
+
     Bitboard fromBB = 1ULL << move.from;
     Bitboard toBB = 1ULL << move.to;
 
@@ -913,11 +1048,73 @@ void makeMove(Position& pos, Move& move, Color side) {
 
     int capturedSquare = static_cast<int>(move.to);
 
+    int placedPiece =
+        (move.promotionPiece != -1)
+        ? move.promotionPiece
+        : move.piece;
+
+
     // En-passant captures happen behind the destination square.
     if (move.type == EN_PASSANT) {
         capturedSquare += (side == WHITE) ? -8 : 8;
     }
 
+
+// ============================================
+// INCREMENTAL ZOBRIST HASH UPDATE
+// ============================================
+
+const auto& z = zobristKeys();
+
+uint64_t hash = pos.zobristKey;
+
+// Remove old castling and en passant state.
+hash ^= z.castling[pos.castlingRights];
+
+if (pos.epSquare != SQ_NONE) {
+    hash ^= z.enPassant[
+        static_cast<int>(pos.epSquare)
+    ];
+}
+
+// Remove moving piece from its original square.
+hash ^= z.piece[side][move.piece][move.from];
+
+// Remove captured piece.
+if (move.capturedPiece != -1) {
+
+    hash ^= z.piece[enemy]
+                 [move.capturedPiece]
+                 [capturedSquare];
+}
+
+// Add moving piece at destination.
+// For promotion, placedPiece is the promoted piece.
+hash ^= z.piece[side][placedPiece][move.to];
+
+// Hash rook movement during castling.
+if (move.type == CASTLE_KING) {
+
+    if (side == WHITE) {
+        hash ^= z.piece[WHITE][ROOK][H1];
+        hash ^= z.piece[WHITE][ROOK][F1];
+    }
+    else {
+        hash ^= z.piece[BLACK][ROOK][H8];
+        hash ^= z.piece[BLACK][ROOK][F8];
+    }
+}
+else if (move.type == CASTLE_QUEEN) {
+
+    if (side == WHITE) {
+        hash ^= z.piece[WHITE][ROOK][A1];
+        hash ^= z.piece[WHITE][ROOK][D1];
+    }
+    else {
+        hash ^= z.piece[BLACK][ROOK][A8];
+        hash ^= z.piece[BLACK][ROOK][D8];
+    }
+}
     // Remove captured piece.
     if (move.capturedPiece != -1) {
         Bitboard captureBB = 1ULL << capturedSquare;
@@ -933,10 +1130,6 @@ void makeMove(Position& pos, Move& move, Color side) {
     ) &= ~fromBB;
 
     // Promotion replaces the pawn with the selected piece.
-    int placedPiece =
-        (move.promotionPiece != -1)
-        ? move.promotionPiece
-        : move.piece;
 
     getPieceBitboard(
         pos, side, placedPiece
@@ -1029,6 +1222,21 @@ void makeMove(Position& pos, Move& move, Color side) {
     }
 
     updateOccupancy(pos);
+
+    // Add new castling and en passant state.
+hash ^= z.castling[pos.castlingRights];
+
+if (pos.epSquare != SQ_NONE) {
+    hash ^= z.enPassant[
+        static_cast<int>(pos.epSquare)
+    ];
+}
+
+// Switch side to move.
+hash ^= z.sideToMove;
+
+// Save updated hash.
+pos.zobristKey = hash;
 }
 
 void undoMove(Position& pos, const Move& move, Color side) {
@@ -1095,6 +1303,7 @@ void undoMove(Position& pos, const Move& move, Color side) {
     pos.fullmoveNumber = move.prevFullmoveNumber;
 
     updateOccupancy(pos);
+    pos.zobristKey = move.prevZobristKey;
 }
 
 vector<Move> getLegalMoves(Position& pos, Color side) {
@@ -1335,6 +1544,79 @@ void dividePerft(
 
     cout << "Total nodes: " << total << "\n";
 }
+
+
+// ============================================
+// ZOBRIST HASH REGRESSION TEST
+// ============================================
+
+void testZobrist(Position& pos, Color side) {
+
+    cout << "\n=== ZOBRIST HASH TEST ===\n";
+
+    uint64_t originalHash = pos.zobristKey;
+
+    // Verify initial hash.
+    uint64_t calculatedHash =
+        computeZobristHash(pos, side);
+
+    if (originalHash != calculatedHash) {
+        cout << "FAIL: Initial hash mismatch\n";
+        return;
+    }
+
+    vector<Move> moves = getLegalMoves(pos, side);
+
+    Color nextSide =
+        (side == WHITE) ? BLACK : WHITE;
+
+    int passed = 0;
+    int failed = 0;
+
+    for (Move move : moves) {
+
+        // Make move.
+        makeMove(pos, move, side);
+
+        // Independently recalculate the hash.
+        uint64_t expectedHash =
+            computeZobristHash(pos, nextSide);
+
+        if (pos.zobristKey != expectedHash) {
+
+            cout << "FAIL: Hash mismatch after move "
+                 << move.from << " -> " << move.to << "\n";
+
+            failed++;
+        }
+        else {
+            passed++;
+        }
+
+        // Undo move.
+        undoMove(pos, move, side);
+
+        // Verify restoration.
+        if (pos.zobristKey != originalHash) {
+
+            cout << "FAIL: Hash restoration failed\n";
+
+            failed++;
+        }
+    }
+
+    cout << "Moves tested: " << moves.size() << '\n';
+    cout << "Checks passed: " << passed << '\n';
+    cout << "Checks failed: " << failed << '\n';
+
+    if (failed == 0) {
+        cout << "ALL ZOBRIST TESTS PASSED!\n";
+    }
+    else {
+        cout << "ZOBRIST TEST FAILED!\n";
+    }
+}
+
 
 
 // Moves + attacks
@@ -1624,41 +1906,107 @@ int evaluate(const Position& pos) {
 }
 
 
+
 int main() {
-    Position pos{};
-    Color sideToMove;
 
-    // Starting position
-    string startFen =
-        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+    struct PerftTest {
+        string name;
+        string fen;
+        vector<long long> expected;
+    };
 
-    if (!parseFEN(pos, startFen, sideToMove)) {
-        cerr << "Invalid starting FEN\n";
-        return 1;
+    vector<PerftTest> tests = {
+
+        {
+            "POSITION 1 - Starting Position",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            {20, 400, 8902, 197281, 4865609}
+        },
+
+        {
+            "POSITION 2 - Kiwipete",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            {48, 2039, 97862, 4085603}
+        },
+
+        {
+            "POSITION 3 - En Passant / Checks",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            {14, 191, 2812, 43238, 674624}
+        },
+
+        {
+            "POSITION 4 - Castling / Promotions",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            {6, 264, 9467, 422333}
+        },
+
+        {
+            "POSITION 5 - Promotions / Checks",
+            "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
+            {44, 1486, 62379, 2103487}
+        },
+
+        {
+            "POSITION 6 - Complex Tactical Position",
+            "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+            {46, 2079, 89890, 3894594}
+        }
+    };
+
+    int totalPassed = 0;
+    int totalFailed = 0;
+
+    for (const auto& test : tests) {
+
+        cout << "\n========================================\n";
+        cout << test.name << '\n';
+        cout << "========================================\n";
+
+        Position pos{};
+        Color sideToMove;
+
+        if (!parseFEN(pos, test.fen, sideToMove)) {
+            cerr << "ERROR: Invalid FEN for " << test.name << '\n';
+            return 1;
+        }
+
+        testZobrist(pos, sideToMove);
+
+        for (int depth = 1; depth <= test.expected.size(); depth++) {
+
+            long long actual = perft(depth, pos, sideToMove);
+            long long expected = test.expected[depth - 1];
+
+            bool passed = (actual == expected);
+
+            cout << "Depth " << depth
+                 << ": " << actual
+                 << " | Expected: " << expected
+                 << " | " << (passed ? "PASS" : "FAIL")
+                 << '\n';
+
+            if (passed)
+                totalPassed++;
+            else
+                totalFailed++;
+        }
     }
 
-    cout << "\n=== STARTING POSITION ===\n";
+    cout << "\n========================================\n";
+    cout << "             FINAL SUMMARY\n";
+    cout << "========================================\n";
 
-    for (int depth = 1; depth <= 5; depth++) {
-        cout << "Depth " << depth << ": "
-             << perft(depth, pos, sideToMove) << '\n';
+    cout << "Tests passed: " << totalPassed << '\n';
+    cout << "Tests failed: " << totalFailed << '\n';
+
+    if (totalFailed == 0) {
+        cout << "\nALL PERFT TESTS PASSED!\n";
+    } else {
+        cout << "\nSOME PERFT TESTS FAILED. INVESTIGATION REQUIRED.\n";
     }
 
-    // Kiwipete
-    string kiwipeteFen =
-    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    cout << "========================================\n";
 
-    if (!parseFEN(pos, kiwipeteFen, sideToMove)) {
-        cerr << "Invalid Kiwipete FEN\n";
-        return 1;
-    }
-
-    cout << "\n=== KIWI PETE ===\n";
-
-    for (int depth = 1; depth <= 4; depth++) {
-        cout << "Depth " << depth << ": "
-             << perft(depth, pos, sideToMove) << '\n';
-    }
-
-    return 0;
+    return totalFailed == 0 ? 0 : 1;
 }
