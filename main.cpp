@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <stdexcept>
 #include <random>
+#include <algorithm>
 
 using namespace std;
 
@@ -1931,6 +1932,61 @@ int evaluateForSide(const Position& pos, Color side) {
     return (side == WHITE) ? score : -score;
 }
 
+// ============================================
+// MOVE ORDERING
+// ============================================
+
+// Assign a priority score to each move.
+// Higher scores are searched first.
+
+int scoreMove(const Move& move) {
+
+    int score = 0;
+
+    bool isCapture = (move.capturedPiece != -1);
+    bool isPromotion = (move.promotionPiece != -1);
+
+    // 1. Capture promotions
+    if (isCapture && isPromotion) {
+
+        score = 300000
+              + PIECE_VALUES[move.capturedPiece] * 10
+              - PIECE_VALUES[move.piece]
+              + PIECE_VALUES[move.promotionPiece];
+    }
+
+    // 2. Quiet promotions
+    else if (isPromotion) {
+
+        score = 200000
+              + PIECE_VALUES[move.promotionPiece];
+    }
+
+    // 3. Normal captures: MVV-LVA
+    else if (isCapture) {
+
+        score = 100000
+              + PIECE_VALUES[move.capturedPiece] * 10
+              - PIECE_VALUES[move.piece];
+    }
+
+    return score;
+}
+
+
+// Sort moves from highest priority to lowest priority.
+
+void orderMoves(vector<Move>& moves) {
+
+    stable_sort(
+        moves.begin(),
+        moves.end(),
+        [](const Move& a, const Move& b) {
+            return scoreMove(a) > scoreMove(b);
+        }
+    );
+}
+
 // Recursive Negamax search with Alpha-Beta pruning.
 int negamax(
     Position& pos,
@@ -1956,6 +2012,7 @@ int negamax(
         // Stalemate.
         return 0;
     }
+    orderMoves(moves);
 
     // Draw detection.
     if (isFiftyMoveDraw(pos) ||
@@ -2028,6 +2085,8 @@ SearchResult searchBestMove(
         result.nodes = stats.nodes;
         return result;
     }
+
+    orderMoves(moves);
 
     // Handle draw positions.
     if (isFiftyMoveDraw(pos) ||
@@ -2234,11 +2293,18 @@ if (!parseFEN(searchPos, searchFen, searchSide)) {
 
 const int SEARCH_DEPTH = 4;
 
-SearchResult searchResult = searchBestMove(
-    searchPos,
-    searchSide,
-    SEARCH_DEPTH
-);
+Position originalSearchPos = searchPos;
+uint64_t originalHash = searchPos.zobristKey;
+
+SearchResult searchResult =
+    searchBestMove(searchPos, searchSide, SEARCH_DEPTH);
+
+if (!positionsEqual(searchPos, originalSearchPos) ||
+    searchPos.zobristKey != originalHash) {
+    cout << "SEARCH POSITION RESTORATION: FAILED\n";
+} else {
+    cout << "SEARCH POSITION RESTORATION: PASSED\n";
+}
 
 cout << "Search depth: " << SEARCH_DEPTH << '\n';
 
