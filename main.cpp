@@ -1906,6 +1906,211 @@ int evaluate(const Position& pos) {
 }
 
 
+// ============================================
+// NEGAMAX + ALPHA-BETA PRUNING
+// ============================================
+
+const int SEARCH_INFINITY = 32000;
+const int MATE_SCORE = 30000;
+
+struct SearchStats {
+    uint64_t nodes = 0;
+};
+
+struct SearchResult {
+    Move bestMove{};
+    bool hasBestMove = false;
+    int score = 0;
+    uint64_t nodes = 0;
+};
+
+// Returns the score from the perspective of the side to move.
+int evaluateForSide(const Position& pos, Color side) {
+    int score = evaluate(pos);
+
+    return (side == WHITE) ? score : -score;
+}
+
+// Recursive Negamax search with Alpha-Beta pruning.
+int negamax(
+    Position& pos,
+    Color side,
+    int depth,
+    int alpha,
+    int beta,
+    int ply,
+    SearchStats& stats
+) {
+    stats.nodes++;
+
+    // Generate legal moves to detect checkmate and stalemate.
+    vector<Move> moves = getLegalMoves(pos, side);
+
+    // Terminal positions must be handled before static evaluation.
+    if (moves.empty()) {
+        if (isInCheck(pos, side)) {
+            // Prefer faster checkmates and delay being checkmated.
+            return -MATE_SCORE + ply;
+        }
+
+        // Stalemate.
+        return 0;
+    }
+
+    // Draw detection.
+    if (isFiftyMoveDraw(pos) ||
+        isInsufficientMaterial(pos)) {
+        return 0;
+    }
+
+    // Leaf node: evaluate the position.
+    if (depth == 0) {
+        return evaluateForSide(pos, side);
+    }
+
+    Color nextSide = (side == WHITE) ? BLACK : WHITE;
+
+    int bestScore = -SEARCH_INFINITY;
+
+    for (Move& move : moves) {
+
+        makeMove(pos, move, side);
+
+        int score = -negamax(
+            pos,
+            nextSide,
+            depth - 1,
+            -beta,
+            -alpha,
+            ply + 1,
+            stats
+        );
+
+        undoMove(pos, move, side);
+
+        if (score > bestScore) {
+            bestScore = score;
+        }
+
+        if (score > alpha) {
+            alpha = score;
+        }
+
+        // Alpha-Beta cutoff.
+        if (alpha >= beta) {
+            break;
+        }
+    }
+
+    return bestScore;
+}
+
+
+// Searches the root position and returns the best move.
+SearchResult searchBestMove(
+    Position& pos,
+    Color side,
+    int depth
+) {
+    SearchResult result;
+    SearchStats stats;
+
+    stats.nodes++;
+
+    vector<Move> moves = getLegalMoves(pos, side);
+
+    // Handle checkmate and stalemate at the root.
+    if (moves.empty()) {
+        result.score = isInCheck(pos, side)
+            ? -MATE_SCORE
+            : 0;
+
+        result.nodes = stats.nodes;
+        return result;
+    }
+
+    // Handle draw positions.
+    if (isFiftyMoveDraw(pos) ||
+        isInsufficientMaterial(pos)) {
+        result.score = 0;
+        result.nodes = stats.nodes;
+        return result;
+    }
+
+    Color nextSide = (side == WHITE) ? BLACK : WHITE;
+
+    int alpha = -SEARCH_INFINITY;
+    int beta = SEARCH_INFINITY;
+
+    int bestScore = -SEARCH_INFINITY;
+
+    for (Move& move : moves) {
+
+        makeMove(pos, move, side);
+
+        int score = -negamax(
+            pos,
+            nextSide,
+            depth - 1,
+            -beta,
+            -alpha,
+            1,
+            stats
+        );
+
+        undoMove(pos, move, side);
+
+        if (!result.hasBestMove || score > bestScore) {
+            bestScore = score;
+            result.bestMove = move;
+            result.hasBestMove = true;
+        }
+
+        if (score > alpha) {
+            alpha = score;
+        }
+
+        if (alpha >= beta) {
+            break;
+        }
+    }
+
+    result.score = bestScore;
+    result.nodes = stats.nodes;
+
+    return result;
+}
+
+
+// Converts a square index into algebraic notation.
+string squareToString(Square sq) {
+    string result;
+
+    result += static_cast<char>('a' + (static_cast<int>(sq) % 8));
+    result += static_cast<char>('1' + (static_cast<int>(sq) / 8));
+
+    return result;
+}
+
+
+// Converts a Move into coordinate notation (UCI-style).
+string moveToString(const Move& move) {
+    string result =
+        squareToString(move.from) +
+        squareToString(move.to);
+
+    if (move.promotionPiece != -1) {
+
+        switch (move.promotionPiece) {
+            case QUEEN:  result += 'q'; break;
+            case ROOK:   result += 'r'; break;
+            case BISHOP: result += 'b'; break;
+            case KNIGHT: result += 'n'; break;
+        }
+    }
+
+    return result;
+}
 
 int main() {
 
@@ -2005,6 +2210,56 @@ int main() {
     } else {
         cout << "\nSOME PERFT TESTS FAILED. INVESTIGATION REQUIRED.\n";
     }
+
+
+
+// ============================================
+// NEGAMAX SEARCH TEST
+// ============================================
+
+cout << "\n========================================\n";
+cout << "          NEGAMAX SEARCH TEST\n";
+cout << "========================================\n";
+
+Position searchPos{};
+Color searchSide;
+
+string searchFen =
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+if (!parseFEN(searchPos, searchFen, searchSide)) {
+    cerr << "Invalid search test FEN\n";
+    return 1;
+}
+
+const int SEARCH_DEPTH = 4;
+
+SearchResult searchResult = searchBestMove(
+    searchPos,
+    searchSide,
+    SEARCH_DEPTH
+);
+
+cout << "Search depth: " << SEARCH_DEPTH << '\n';
+
+if (searchResult.hasBestMove) {
+    cout << "Best move: "
+         << moveToString(searchResult.bestMove)
+         << '\n';
+} else {
+    cout << "No legal move available.\n";
+}
+
+cout << "Evaluation: "
+     << searchResult.score
+     << " centipawns\n";
+
+cout << "Nodes searched: "
+     << searchResult.nodes
+     << '\n';
+
+cout << "========================================\n";
+
 
     cout << "========================================\n";
 
