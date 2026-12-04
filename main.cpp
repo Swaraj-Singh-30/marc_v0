@@ -4,6 +4,7 @@
 #include <sstream>
 #include <cctype>
 #include <unordered_map>
+#include <stdexcept>
 
 using namespace std;
 
@@ -483,125 +484,375 @@ bool isSquareAttacked(
     );
 }
 
+void addPawnMove(
+    vector<Move>& moves,
+    Square from,
+    Square to,
+    int capturedPiece,
+    MoveType type = NORMAL
+) {
+    int destinationRank = static_cast<int>(to) / 8;
+
+    bool promotion =
+        destinationRank == 0 ||
+        destinationRank == 7;
+
+    if (!promotion) {
+        moves.push_back({
+            from, to, PAWN, capturedPiece, type
+        });
+        return;
+    }
+
+    // Four possible promotion choices.
+    for (int piece : {QUEEN, ROOK, BISHOP, KNIGHT}) {
+        Move m{from, to, PAWN, capturedPiece, type};
+        m.promotionPiece = piece;
+
+        moves.push_back(m);
+    }
+}
+
+
+
 vector<Move> generateMoves(const Position& pos, Color side) {
     vector<Move> moveList;
-    
-    Bitboard friendlyPieces = (side == WHITE) ? pos.whitePieces : pos.blackPieces;
-    Bitboard enemyPieces     = (side == WHITE) ? pos.blackPieces : pos.whitePieces;
-    Bitboard notFriendly    = ~friendlyPieces;
-    Color enemyColor        = (side == WHITE) ? BLACK : WHITE;
 
-    // --- 1. KNIGHTS ---
-    Bitboard knights = (side == WHITE) ? pos.whiteKnights : pos.blackKnights;
+    Color enemy = (side == WHITE) ? BLACK : WHITE;
+
+    Bitboard friendly =
+        (side == WHITE) ? pos.whitePieces : pos.blackPieces;
+
+    Bitboard enemyPieces =
+        (side == WHITE) ? pos.blackPieces : pos.whitePieces;
+
+    Bitboard enemyKing =
+        (side == WHITE) ? pos.blackKing : pos.whiteKing;
+
+    // Never generate a move that captures the enemy king.
+    Bitboard validTargets = ~friendly & ~enemyKing;
+
+    // 1. KNIGHTS
+    Bitboard knights =
+        (side == WHITE) ? pos.whiteKnights : pos.blackKnights;
+
     while (knights) {
-        Square from = static_cast<Square>(popLeastSignificantBit(knights));
-        Bitboard targets = knightAttacks(1ULL << from) & notFriendly;
+        Square from =
+            static_cast<Square>(popLeastSignificantBit(knights));
+
+        Bitboard targets =
+            knightAttacks(1ULL << from) & validTargets;
+
         while (targets) {
-            Square to = static_cast<Square>(popLeastSignificantBit(targets));
-            int captured = (enemyPieces & (1ULL << to)) ? getPieceAtSquare(pos, to, enemyColor) : -1;
-            moveList.push_back({from, to, KNIGHT, captured});
+            Square to =
+                static_cast<Square>(popLeastSignificantBit(targets));
+
+            int captured = -1;
+
+            if (enemyPieces & (1ULL << to)) {
+                captured = getPieceAtSquare(pos, to, enemy);
+            }
+
+            moveList.push_back({
+                from, to, KNIGHT, captured
+            });
         }
     }
 
-    // --- 2. BISHOPS / ROOKS / QUEENS ---
-    auto generateSliding = [&](Bitboard pieces, PieceType type, Bitboard (*attackFunc)(Square, Bitboard)) {
+    // 2. BISHOPS, ROOKS AND QUEENS
+    auto generateSliding = [&](Bitboard pieces,
+                               PieceType type,
+                               Bitboard (*attackFunc)(Square, Bitboard)) {
         while (pieces) {
-            Square from = static_cast<Square>(popLeastSignificantBit(pieces));
-            Bitboard targets = attackFunc(from, pos.occupied) & notFriendly;
+            Square from =
+                static_cast<Square>(popLeastSignificantBit(pieces));
+
+            Bitboard targets =
+                attackFunc(from, pos.occupied) & validTargets;
+
             while (targets) {
-                Square to = static_cast<Square>(popLeastSignificantBit(targets));
-                int captured = (enemyPieces & (1ULL << to)) ? getPieceAtSquare(pos, to, enemyColor) : -1;
-                moveList.push_back({from, to, type, captured});
+                Square to =
+                    static_cast<Square>(popLeastSignificantBit(targets));
+
+                int captured = -1;
+
+                if (enemyPieces & (1ULL << to)) {
+                    captured = getPieceAtSquare(pos, to, enemy);
+                }
+
+                moveList.push_back({
+                    from, to, type, captured
+                });
             }
         }
     };
 
-    generateSliding((side == WHITE) ? pos.whiteBishops : pos.blackBishops, BISHOP, bishopAttacks);
-    generateSliding((side == WHITE) ? pos.whiteRooks   : pos.blackRooks,   ROOK,   rookAttacks);
-    generateSliding((side == WHITE) ? pos.whiteQueens  : pos.blackQueens,  QUEEN,  queenAttacks);
+    generateSliding(
+        (side == WHITE) ? pos.whiteBishops : pos.blackBishops,
+        BISHOP, bishopAttacks
+    );
 
-    // --- 3. KING & CASTLING ---
-    Bitboard king = (side == WHITE) ? pos.whiteKing : pos.blackKing;
+    generateSliding(
+        (side == WHITE) ? pos.whiteRooks : pos.blackRooks,
+        ROOK, rookAttacks
+    );
+
+    generateSliding(
+        (side == WHITE) ? pos.whiteQueens : pos.blackQueens,
+        QUEEN, queenAttacks
+    );
+
+    // 3. KING
+    Bitboard king =
+        (side == WHITE) ? pos.whiteKing : pos.blackKing;
+
     if (king) {
-        Square from = static_cast<Square>(popLeastSignificantBit(king));
-        Bitboard targets = kingAttacks(1ULL << from) & notFriendly;
+        Square from =
+            static_cast<Square>(popLeastSignificantBit(king));
+
+        Bitboard targets =
+            kingAttacks(1ULL << from) & validTargets;
+
         while (targets) {
-            Square to = static_cast<Square>(popLeastSignificantBit(targets));
-            int captured = (enemyPieces & (1ULL << to)) ? getPieceAtSquare(pos, to, enemyColor) : -1;
-            moveList.push_back({from, to, KING, captured});
+            Square to =
+                static_cast<Square>(popLeastSignificantBit(targets));
+
+            int captured = -1;
+
+            if (enemyPieces & (1ULL << to)) {
+                captured = getPieceAtSquare(pos, to, enemy);
+            }
+
+            moveList.push_back({
+                from, to, KING, captured
+            });
+        }
+    }
+
+    // 4. CASTLING
+    // Only generate castling when the king is actually on its home square.
+
+    if (side == WHITE &&
+        (pos.whiteKing & (1ULL << E1))) {
+
+        Bitboard withoutKing =
+            pos.occupied & ~(1ULL << E1);
+
+        // Kingside
+        if ((pos.castlingRights & WHITE_OO) &&
+            (pos.whiteRooks & (1ULL << H1)) &&
+            !(pos.occupied & ((1ULL << F1) | (1ULL << G1))) &&
+            !isSquareAttacked(pos, E1, BLACK) &&
+            !isSquareAttacked(pos, F1, BLACK, withoutKing)) {
+
+            // Check destination in the final castled occupancy.
+            Bitboard finalOcc =
+                withoutKing |
+                (1ULL << F1) |
+                (1ULL << G1);
+
+            if (!isSquareAttacked(pos, G1, BLACK, finalOcc)) {
+                moveList.push_back({
+                    E1, G1, KING, -1, CASTLE_KING
+                });
+            }
         }
 
-        // Castling logic (Check rights, empty squares, and square attacks)
-        if (side == WHITE) {
-            if (!isSquareAttacked(pos, E1, BLACK)) {
-                if ((pos.castlingRights & WHITE_OO) && !(pos.occupied & ((1ULL << F1) | (1ULL << G1)))) {
-                    if (!isSquareAttacked(pos, F1, BLACK) && !isSquareAttacked(pos, G1, BLACK)) {
-                        moveList.push_back({E1, G1, KING, -1, CASTLE_KING});
-                    }
-                }
-                if ((pos.castlingRights & WHITE_OOO) && !(pos.occupied & ((1ULL << D1) | (1ULL << C1) | (1ULL << B1)))) {
-                    if (!isSquareAttacked(pos, D1, BLACK) && !isSquareAttacked(pos, C1, BLACK)) {
-                        moveList.push_back({E1, C1, KING, -1, CASTLE_QUEEN});
-                    }
-                }
-            }
-        } else {
-            if (!isSquareAttacked(pos, E8, WHITE)) {
-                if ((pos.castlingRights & BLACK_OO) && !(pos.occupied & ((1ULL << F8) | (1ULL << G8)))) {
-                    if (!isSquareAttacked(pos, F8, WHITE) && !isSquareAttacked(pos, G8, WHITE)) {
-                        moveList.push_back({E8, G8, KING, -1, CASTLE_KING});
-                    }
-                }
-                if ((pos.castlingRights & BLACK_OOO) && !(pos.occupied & ((1ULL << D8) | (1ULL << C8) | (1ULL << B8)))) {
-                    if (!isSquareAttacked(pos, D8, WHITE) && !isSquareAttacked(pos, C8, WHITE)) {
-                        moveList.push_back({E8, C8, KING, -1, CASTLE_QUEEN});
-                    }
-                }
+        // Queenside
+        if ((pos.castlingRights & WHITE_OOO) &&
+            (pos.whiteRooks & (1ULL << A1)) &&
+            !(pos.occupied &
+              ((1ULL << D1) | (1ULL << C1) | (1ULL << B1))) &&
+            !isSquareAttacked(pos, E1, BLACK) &&
+            !isSquareAttacked(pos, D1, BLACK, withoutKing)) {
+
+            Bitboard finalOcc =
+                withoutKing |
+                (1ULL << D1) |
+                (1ULL << C1);
+
+            if (!isSquareAttacked(pos, C1, BLACK, finalOcc)) {
+                moveList.push_back({
+                    E1, C1, KING, -1, CASTLE_QUEEN
+                });
             }
         }
     }
 
-    // --- 4. PAWNS & EN PASSANT ---
-    Bitboard pawns = (side == WHITE) ? pos.whitePawns : pos.blackPawns;
+    if (side == BLACK &&
+        (pos.blackKing & (1ULL << E8))) {
+
+        Bitboard withoutKing =
+            pos.occupied & ~(1ULL << E8);
+
+        // Kingside
+        if ((pos.castlingRights & BLACK_OO) &&
+            (pos.blackRooks & (1ULL << H8)) &&
+            !(pos.occupied & ((1ULL << F8) | (1ULL << G8))) &&
+            !isSquareAttacked(pos, E8, WHITE) &&
+            !isSquareAttacked(pos, F8, WHITE, withoutKing)) {
+
+            Bitboard finalOcc =
+                withoutKing |
+                (1ULL << F8) |
+                (1ULL << G8);
+
+            if (!isSquareAttacked(pos, G8, WHITE, finalOcc)) {
+                moveList.push_back({
+                    E8, G8, KING, -1, CASTLE_KING
+                });
+            }
+        }
+
+        // Queenside
+        if ((pos.castlingRights & BLACK_OOO) &&
+            (pos.blackRooks & (1ULL << A8)) &&
+            !(pos.occupied &
+              ((1ULL << D8) | (1ULL << C8) | (1ULL << B8))) &&
+            !isSquareAttacked(pos, E8, WHITE) &&
+            !isSquareAttacked(pos, D8, WHITE, withoutKing)) {
+
+            Bitboard finalOcc =
+                withoutKing |
+                (1ULL << D8) |
+                (1ULL << C8);
+
+            if (!isSquareAttacked(pos, C8, WHITE, finalOcc)) {
+                moveList.push_back({
+                    E8, C8, KING, -1, CASTLE_QUEEN
+                });
+            }
+        }
+    }
+
+    // 5. PAWNS
+    Bitboard pawns =
+        (side == WHITE) ? pos.whitePawns : pos.blackPawns;
+
     while (pawns) {
-        Square from = static_cast<Square>(popLeastSignificantBit(pawns));
-        
+        Square from =
+            static_cast<Square>(popLeastSignificantBit(pawns));
+
+        int rank = static_cast<int>(from) / 8;
+
         if (side == WHITE) {
-            Square to = static_cast<Square>(from + 8);
-            if (!(pos.occupied & (1ULL << to))) {
-                moveList.push_back({from, to, PAWN, -1});
-                if (from >= A2 && from <= H2 && !(pos.occupied & (1ULL << (from + 16)))) {
-                    moveList.push_back({from, static_cast<Square>(from + 16), PAWN, -1});
+
+            // White moves towards increasing square indices.
+            if (rank < 7) {
+                Square to =
+                    static_cast<Square>(from + 8);
+
+                if (!(pos.occupied & (1ULL << to))) {
+                    addPawnMove(
+                        moveList, from, to, -1
+                    );
+
+                    // Double pawn push from rank 2.
+                    if (rank == 1) {
+                        Square doubleTo =
+                            static_cast<Square>(from + 16);
+
+                        if (!(pos.occupied & (1ULL << doubleTo))) {
+                            moveList.push_back({
+                                from, doubleTo, PAWN, -1
+                            });
+                        }
+                    }
                 }
             }
-            Bitboard targets = whitePawnAttacks(1ULL << from) & enemyPieces;
-            while (targets) {
-                Square toSq = static_cast<Square>(popLeastSignificantBit(targets));
-                moveList.push_back({from, toSq, PAWN, getPieceAtSquare(pos, toSq, BLACK)});
+
+            // Normal captures, excluding the enemy king.
+            Bitboard captures =
+                whitePawnAttacks(1ULL << from) &
+                enemyPieces & ~enemyKing;
+
+            while (captures) {
+                Square to =
+                    static_cast<Square>(popLeastSignificantBit(captures));
+
+                int captured =
+                    getPieceAtSquare(pos, to, BLACK);
+
+                addPawnMove(
+                    moveList, from, to, captured
+                );
             }
+
+            // En passant
             if (pos.epSquare != SQ_NONE) {
-                Bitboard epMask = 1ULL << pos.epSquare;
-                if (whitePawnAttacks(1ULL << from) & epMask) {
-                    moveList.push_back({from, pos.epSquare, PAWN, PAWN, EN_PASSANT});
+                Square ep = pos.epSquare;
+
+                int epIndex = static_cast<int>(ep);
+
+                if ((whitePawnAttacks(1ULL << from) &
+                     (1ULL << ep)) &&
+                    epIndex >= 8 &&
+                    (pos.blackPawns &
+                     (1ULL << (epIndex - 8)))) {
+
+                    moveList.push_back({
+                        from, ep, PAWN, PAWN, EN_PASSANT
+                    });
                 }
             }
-        } else { 
-            Square to = static_cast<Square>(from - 8);
-            if (!(pos.occupied & (1ULL << to))) {
-                moveList.push_back({from, to, PAWN, -1});
-                if (from >= A7 && from <= H7 && !(pos.occupied & (1ULL << (from - 16)))) {
-                    moveList.push_back({from, static_cast<Square>(from - 16), PAWN, -1});
+        }
+        else {
+
+            // Black moves towards decreasing square indices.
+            if (rank > 0) {
+                Square to =
+                    static_cast<Square>(from - 8);
+
+                if (!(pos.occupied & (1ULL << to))) {
+                    addPawnMove(
+                        moveList, from, to, -1
+                    );
+
+                    // Double pawn push from rank 7.
+                    if (rank == 6) {
+                        Square doubleTo =
+                            static_cast<Square>(from - 16);
+
+                        if (!(pos.occupied & (1ULL << doubleTo))) {
+                            moveList.push_back({
+                                from, doubleTo, PAWN, -1
+                            });
+                        }
+                    }
                 }
             }
-            Bitboard targets = blackPawnAttacks(1ULL << from) & enemyPieces;
-            while (targets) {
-                Square toSq = static_cast<Square>(popLeastSignificantBit(targets));
-                moveList.push_back({from, toSq, PAWN, getPieceAtSquare(pos, toSq, WHITE)});
+
+            Bitboard captures =
+                blackPawnAttacks(1ULL << from) &
+                enemyPieces & ~enemyKing;
+
+            while (captures) {
+                Square to =
+                    static_cast<Square>(popLeastSignificantBit(captures));
+
+                int captured =
+                    getPieceAtSquare(pos, to, WHITE);
+
+                addPawnMove(
+                    moveList, from, to, captured
+                );
             }
+
+            // En passant
             if (pos.epSquare != SQ_NONE) {
-                Bitboard epMask = 1ULL << pos.epSquare;
-                if (blackPawnAttacks(1ULL << from) & epMask) {
-                    moveList.push_back({from, pos.epSquare, PAWN, PAWN, EN_PASSANT});
+                Square ep = pos.epSquare;
+
+                int epIndex = static_cast<int>(ep);
+
+                if ((blackPawnAttacks(1ULL << from) &
+                     (1ULL << ep)) &&
+                    epIndex <= 55 &&
+                    (pos.whitePawns &
+                     (1ULL << (epIndex + 8)))) {
+
+                    moveList.push_back({
+                        from, ep, PAWN, PAWN, EN_PASSANT
+                    });
                 }
             }
         }
@@ -610,185 +861,292 @@ vector<Move> generateMoves(const Position& pos, Color side) {
     return moveList;
 }
 
+Bitboard& getPieceBitboard(
+    Position& pos,
+    Color side,
+    int piece
+) {
+    if (side == WHITE) {
+        switch (piece) {
+            case PAWN:   return pos.whitePawns;
+            case KNIGHT: return pos.whiteKnights;
+            case BISHOP: return pos.whiteBishops;
+            case ROOK:   return pos.whiteRooks;
+            case QUEEN:  return pos.whiteQueens;
+            case KING:   return pos.whiteKing;
+        }
+    }
+    else {
+        switch (piece) {
+            case PAWN:   return pos.blackPawns;
+            case KNIGHT: return pos.blackKnights;
+            case BISHOP: return pos.blackBishops;
+            case ROOK:   return pos.blackRooks;
+            case QUEEN:  return pos.blackQueens;
+            case KING:   return pos.blackKing;
+        }
+    }
+
+    throw invalid_argument("Invalid piece type");
+}
+
+
+
 void makeMove(Position& pos, Move& move, Color side) {
     move.prevCastlingRights = pos.castlingRights;
     move.prevEpSquare = pos.epSquare;
+    move.prevHalfmoveClock = pos.halfmoveClock;
+    move.prevFullmoveNumber = pos.fullmoveNumber;
 
     Bitboard fromBB = 1ULL << move.from;
-    Bitboard toBB   = 1ULL << move.to;
+    Bitboard toBB = 1ULL << move.to;
 
-    // Handle standard captures
-    if (move.capturedPiece != -1 && move.type != EN_PASSANT) {
+    Color enemy = (side == WHITE) ? BLACK : WHITE;
+
+    int capturedSquare = static_cast<int>(move.to);
+
+    // En-passant captures happen behind the destination square.
+    if (move.type == EN_PASSANT) {
+        capturedSquare += (side == WHITE) ? -8 : 8;
+    }
+
+    // Remove captured piece.
+    if (move.capturedPiece != -1) {
+        Bitboard captureBB = 1ULL << capturedSquare;
+
+        getPieceBitboard(
+            pos, enemy, move.capturedPiece
+        ) &= ~captureBB;
+    }
+
+    // Remove moving piece from its source square.
+    getPieceBitboard(
+        pos, side, move.piece
+    ) &= ~fromBB;
+
+    // Promotion replaces the pawn with the selected piece.
+    int placedPiece =
+        (move.promotionPiece != -1)
+        ? move.promotionPiece
+        : move.piece;
+
+    getPieceBitboard(
+        pos, side, placedPiece
+    ) |= toBB;
+
+    // Move the rook during castling.
+    if (move.type == CASTLE_KING) {
         if (side == WHITE) {
-            if (move.capturedPiece == PAWN)   pos.blackPawns   &= ~toBB;
-            if (move.capturedPiece == KNIGHT) pos.blackKnights &= ~toBB;
-            if (move.capturedPiece == BISHOP) pos.blackBishops &= ~toBB;
-            if (move.capturedPiece == ROOK)   pos.blackRooks   &= ~toBB;
-            if (move.capturedPiece == QUEEN)  pos.blackQueens  &= ~toBB;
-        } else {
-            if (move.capturedPiece == PAWN)   pos.whitePawns   &= ~toBB;
-            if (move.capturedPiece == KNIGHT) pos.whiteKnights &= ~toBB;
-            if (move.capturedPiece == BISHOP) pos.whiteBishops &= ~toBB;
-            if (move.capturedPiece == ROOK)   pos.whiteRooks   &= ~toBB;
-            if (move.capturedPiece == QUEEN)  pos.whiteQueens  &= ~toBB;
+            pos.whiteRooks &= ~(1ULL << H1);
+            pos.whiteRooks |= (1ULL << F1);
+        }
+        else {
+            pos.blackRooks &= ~(1ULL << H8);
+            pos.blackRooks |= (1ULL << F8);
+        }
+    }
+    else if (move.type == CASTLE_QUEEN) {
+        if (side == WHITE) {
+            pos.whiteRooks &= ~(1ULL << A1);
+            pos.whiteRooks |= (1ULL << D1);
+        }
+        else {
+            pos.blackRooks &= ~(1ULL << A8);
+            pos.blackRooks |= (1ULL << D8);
         }
     }
 
-    pos.epSquare = SQ_NONE; // Reset defaultly
+    // Reset en-passant square unless a pawn double-pushes.
+    pos.epSquare = SQ_NONE;
 
-    if (move.type == NORMAL) {
-        Bitboard* pieceBB = nullptr;
-        if (side == WHITE) {
-            if (move.piece == PAWN) {
-                pieceBB = &pos.whitePawns;
-                if (static_cast<int>(move.to) - static_cast<int>(move.from) == 16) 
-                    pos.epSquare = static_cast<Square>(move.from + 8);
-            }
-            if (move.piece == KNIGHT) pieceBB = &pos.whiteKnights;
-            if (move.piece == BISHOP) pieceBB = &pos.whiteBishops;
-            if (move.piece == ROOK)   pieceBB = &pos.whiteRooks;
-            if (move.piece == QUEEN)  pieceBB = &pos.whiteQueens;
-            if (move.piece == KING)   pieceBB = &pos.whiteKing;
-        } else {
-            if (move.piece == PAWN) {
-                pieceBB = &pos.blackPawns;
-                if (static_cast<int>(move.from) - static_cast<int>(move.to) == 16) 
-                    pos.epSquare = static_cast<Square>(move.from - 8);
-            }
-            if (move.piece == KNIGHT) pieceBB = &pos.blackKnights;
-            if (move.piece == BISHOP) pieceBB = &pos.blackBishops;
-            if (move.piece == ROOK)   pieceBB = &pos.blackRooks;
-            if (move.piece == QUEEN)  pieceBB = &pos.blackQueens;
-            if (move.piece == KING)   pieceBB = &pos.blackKing;
-        }
-        if (pieceBB) { *pieceBB &= ~fromBB; *pieceBB |= toBB; }
+    if (move.piece == PAWN &&
+        move.type == NORMAL &&
+        abs(static_cast<int>(move.to) -
+            static_cast<int>(move.from)) == 16) {
 
-    } else if (move.type == EN_PASSANT) {
-        if (side == WHITE) {
-            pos.whitePawns &= ~fromBB; pos.whitePawns |= toBB;
-            pos.blackPawns &= ~(1ULL << (move.to - 8));
-        } else {
-            pos.blackPawns &= ~fromBB; pos.blackPawns |= toBB;
-            pos.whitePawns &= ~(1ULL << (move.to + 8));
-        }
-    } else if (move.type == CASTLE_KING) {
-        if (side == WHITE) {
-            pos.whiteKing &= ~(1ULL << E1); pos.whiteKing |= (1ULL << G1);
-            pos.whiteRooks &= ~(1ULL << H1); pos.whiteRooks |= (1ULL << F1);
-        } else {
-            pos.blackKing &= ~(1ULL << E8); pos.blackKing |= (1ULL << G8);
-            pos.blackRooks &= ~(1ULL << H8); pos.blackRooks |= (1ULL << F8);
-        }
-    } else if (move.type == CASTLE_QUEEN) {
-        if (side == WHITE) {
-            pos.whiteKing &= ~(1ULL << E1); pos.whiteKing |= (1ULL << C1);
-            pos.whiteRooks &= ~(1ULL << A1); pos.whiteRooks |= (1ULL << D1);
-        } else {
-            pos.blackKing &= ~(1ULL << E8); pos.blackKing |= (1ULL << C8);
-            pos.blackRooks &= ~(1ULL << A8); pos.blackRooks |= (1ULL << D8);
-        }
+        pos.epSquare = static_cast<Square>(
+            (static_cast<int>(move.from) +
+             static_cast<int>(move.to)) / 2
+        );
     }
 
-    // Castling rights status revocation
-    if (move.from == E1 || move.to == E1) pos.castlingRights &= ~(WHITE_OO | WHITE_OOO);
-    if (move.from == A1 || move.to == A1) pos.castlingRights &= ~WHITE_OOO;
-    if (move.from == H1 || move.to == H1) pos.castlingRights &= ~WHITE_OO;
-    if (move.from == E8 || move.to == E8) pos.castlingRights &= ~(BLACK_OO | BLACK_OOO);
-    if (move.from == A8 || move.to == A8) pos.castlingRights &= ~BLACK_OOO;
-    if (move.from == H8 || move.to == H8) pos.castlingRights &= ~BLACK_OO;
+    // Update castling rights after king movement.
+    if (move.piece == KING) {
+        if (side == WHITE)
+            pos.castlingRights &= ~(WHITE_OO | WHITE_OOO);
+        else
+            pos.castlingRights &= ~(BLACK_OO | BLACK_OOO);
+    }
+
+    // Update castling rights after rook movement.
+    if (move.piece == ROOK) {
+        if (side == WHITE && move.from == A1)
+            pos.castlingRights &= ~WHITE_OOO;
+
+        if (side == WHITE && move.from == H1)
+            pos.castlingRights &= ~WHITE_OO;
+
+        if (side == BLACK && move.from == A8)
+            pos.castlingRights &= ~BLACK_OOO;
+
+        if (side == BLACK && move.from == H8)
+            pos.castlingRights &= ~BLACK_OO;
+    }
+
+    // Update rights if a rook was captured on its home square.
+    if (move.capturedPiece == ROOK) {
+        if (enemy == WHITE && capturedSquare == A1)
+            pos.castlingRights &= ~WHITE_OOO;
+
+        if (enemy == WHITE && capturedSquare == H1)
+            pos.castlingRights &= ~WHITE_OO;
+
+        if (enemy == BLACK && capturedSquare == A8)
+            pos.castlingRights &= ~BLACK_OOO;
+
+        if (enemy == BLACK && capturedSquare == H8)
+            pos.castlingRights &= ~BLACK_OO;
+    }
+
+    // Update move counters.
+    if (move.piece == PAWN || move.capturedPiece != -1) {
+        pos.halfmoveClock = 0;
+    }
+    else {
+        pos.halfmoveClock++;
+    }
+
+    if (side == BLACK) {
+        pos.fullmoveNumber++;
+    }
 
     updateOccupancy(pos);
 }
 
 void undoMove(Position& pos, const Move& move, Color side) {
     Bitboard fromBB = 1ULL << move.from;
-    Bitboard toBB   = 1ULL << move.to;
+    Bitboard toBB = 1ULL << move.to;
 
-    if (move.type == NORMAL) {
-        Bitboard* pieceBB = nullptr;
-        if (side == WHITE) {
-            if (move.piece == PAWN)   pieceBB = &pos.whitePawns;
-            if (move.piece == KNIGHT) pieceBB = &pos.whiteKnights;
-            if (move.piece == BISHOP) pieceBB = &pos.whiteBishops;
-            if (move.piece == ROOK)   pieceBB = &pos.whiteRooks;
-            if (move.piece == QUEEN)  pieceBB = &pos.whiteQueens;
-            if (move.piece == KING)   pieceBB = &pos.whiteKing;
-        } else {
-            if (move.piece == PAWN)   pieceBB = &pos.blackPawns;
-            if (move.piece == KNIGHT) pieceBB = &pos.blackKnights;
-            if (move.piece == BISHOP) pieceBB = &pos.blackBishops;
-            if (move.piece == ROOK)   pieceBB = &pos.blackRooks;
-            if (move.piece == QUEEN)  pieceBB = &pos.blackQueens;
-            if (move.piece == KING)   pieceBB = &pos.blackKing;
-        }
-        if (pieceBB) { *pieceBB |= fromBB; *pieceBB &= ~toBB; }
+    Color enemy = (side == WHITE) ? BLACK : WHITE;
 
-        if (move.capturedPiece != -1) {
-            if (side == WHITE) {
-                if (move.capturedPiece == PAWN)   pos.blackPawns   |= toBB;
-                if (move.capturedPiece == KNIGHT) pos.blackKnights |= toBB;
-                if (move.capturedPiece == BISHOP) pos.blackBishops |= toBB;
-                if (move.capturedPiece == ROOK)   pos.blackRooks   |= toBB;
-                if (move.capturedPiece == QUEEN)  pos.blackQueens  |= toBB;
-            } else {
-                if (move.capturedPiece == PAWN)   pos.whitePawns   |= toBB;
-                if (move.capturedPiece == KNIGHT) pos.whiteKnights |= toBB;
-                if (move.capturedPiece == BISHOP) pos.whiteBishops |= toBB;
-                if (move.capturedPiece == ROOK)   pos.whiteRooks   |= toBB;
-                if (move.capturedPiece == QUEEN)  pos.whiteQueens  |= toBB;
-            }
-        }
-    } else if (move.type == EN_PASSANT) {
+    int capturedSquare = static_cast<int>(move.to);
+
+    if (move.type == EN_PASSANT) {
+        capturedSquare += (side == WHITE) ? -8 : 8;
+    }
+
+    // Reverse rook movement during castling.
+    if (move.type == CASTLE_KING) {
         if (side == WHITE) {
-            pos.whitePawns |= fromBB; pos.whitePawns &= ~toBB;
-            pos.blackPawns |= (1ULL << (move.to - 8));
-        } else {
-            pos.blackPawns |= fromBB; pos.blackPawns &= ~toBB;
-            pos.whitePawns |= (1ULL << (move.to + 8));
+            pos.whiteRooks &= ~(1ULL << F1);
+            pos.whiteRooks |= (1ULL << H1);
         }
-    } else if (move.type == CASTLE_KING) {
-        if (side == WHITE) {
-            pos.whiteKing |= (1ULL << E1); pos.whiteKing &= ~(1ULL << G1);
-            pos.whiteRooks |= (1ULL << H1); pos.whiteRooks &= ~(1ULL << F1);
-        } else {
-            pos.blackKing |= (1ULL << E8); pos.blackKing &= ~(1ULL << G8);
-            pos.blackRooks |= (1ULL << H8); pos.blackRooks &= ~(1ULL << F8);
+        else {
+            pos.blackRooks &= ~(1ULL << F8);
+            pos.blackRooks |= (1ULL << H8);
         }
-    } else if (move.type == CASTLE_QUEEN) {
+    }
+    else if (move.type == CASTLE_QUEEN) {
         if (side == WHITE) {
-            pos.whiteKing |= (1ULL << E1); pos.whiteKing &= ~(1ULL << C1);
-            pos.whiteRooks |= (1ULL << A1); pos.whiteRooks &= ~(1ULL << D1);
-        } else {
-            pos.blackKing |= (1ULL << E8); pos.blackKing &= ~(1ULL << C8);
-            pos.blackRooks |= (1ULL << A8); pos.blackRooks &= ~(1ULL << D8);
+            pos.whiteRooks &= ~(1ULL << D1);
+            pos.whiteRooks |= (1ULL << A1);
+        }
+        else {
+            pos.blackRooks &= ~(1ULL << D8);
+            pos.blackRooks |= (1ULL << A8);
         }
     }
 
+    // Remove the piece from the destination.
+    int placedPiece =
+        (move.promotionPiece != -1)
+        ? move.promotionPiece
+        : move.piece;
+
+    getPieceBitboard(
+        pos, side, placedPiece
+    ) &= ~toBB;
+
+    // Restore the original moving piece.
+    getPieceBitboard(
+        pos, side, move.piece
+    ) |= fromBB;
+
+    // Restore captured piece.
+    if (move.capturedPiece != -1) {
+        getPieceBitboard(
+            pos, enemy, move.capturedPiece
+        ) |= (1ULL << capturedSquare);
+    }
+
+    // Restore previous position state.
     pos.castlingRights = move.prevCastlingRights;
     pos.epSquare = move.prevEpSquare;
+
+    pos.halfmoveClock = move.prevHalfmoveClock;
+    pos.fullmoveNumber = move.prevFullmoveNumber;
+
     updateOccupancy(pos);
 }
 
-// legal moves
 vector<Move> getLegalMoves(Position& pos, Color side) {
-    vector<Move> pseudoMoves = generateMoves(pos, side);
     vector<Move> legalMoves;
-    Color enemyColor = (side == WHITE) ? BLACK : WHITE;
 
-    for (Move& m : pseudoMoves) {
-        makeMove(pos, m, side);
+    Color enemy =
+        (side == WHITE) ? BLACK : WHITE;
 
-        Bitboard kingBB = (side == WHITE) ? pos.whiteKing : pos.blackKing;
-        if (kingBB) {
-            // Safely grab index using tracking bitboard
-            Square kingSq = static_cast<Square>(__builtin_ctzll(kingBB));
-            if (!isSquareAttacked(pos, kingSq, enemyColor)) {
-                legalMoves.push_back(m);
-            }
+    Bitboard kingBB =
+        (side == WHITE) ? pos.whiteKing : pos.blackKing;
+
+    // A valid position must have exactly one king.
+    if (__builtin_popcountll(kingBB) != 1)
+        return legalMoves;
+
+    vector<Move> pseudoMoves =
+        generateMoves(pos, side);
+
+    for (Move& move : pseudoMoves) {
+        makeMove(pos, move, side);
+
+        Bitboard currentKing =
+            (side == WHITE) ? pos.whiteKing : pos.blackKing;
+
+        Square kingSquare =
+            static_cast<Square>(
+                __builtin_ctzll(currentKing)
+            );
+
+        bool inCheck =
+            isSquareAttacked(pos, kingSquare, enemy);
+
+        undoMove(pos, move, side);
+
+        if (!inCheck) {
+            legalMoves.push_back(move);
         }
-        undoMove(pos, m, side);
     }
+
     return legalMoves;
+}
+
+bool isInCheck(const Position& pos, Color side) {
+    Bitboard king =
+        (side == WHITE) ? pos.whiteKing : pos.blackKing;
+
+    if (__builtin_popcountll(king) != 1)
+        return false;
+
+    Square kingSquare =
+        static_cast<Square>(
+            __builtin_ctzll(king)
+        );
+
+    Color enemy =
+        (side == WHITE) ? BLACK : WHITE;
+
+    return isSquareAttacked(
+        pos, kingSquare, enemy
+    );
 }
 
 long long perft(int depth, Position& pos, Color side) {
