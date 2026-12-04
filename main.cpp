@@ -43,30 +43,31 @@ enum Square
     SQ_NONE 
 };
 
-struct Position
-{
-    Bitboard whitePawns;
-    Bitboard whiteKnights;
-    Bitboard whiteBishops;
-    Bitboard whiteRooks;
-    Bitboard whiteQueens;
-    Bitboard whiteKing;
+struct Position {
+    Bitboard whitePawns = 0;
+    Bitboard whiteKnights = 0;
+    Bitboard whiteBishops = 0;
+    Bitboard whiteRooks = 0;
+    Bitboard whiteQueens = 0;
+    Bitboard whiteKing = 0;
 
-    Bitboard blackPawns;
-    Bitboard blackKnights;
-    Bitboard blackBishops;
-    Bitboard blackRooks;
-    Bitboard blackQueens;
-    Bitboard blackKing;
+    Bitboard blackPawns = 0;
+    Bitboard blackKnights = 0;
+    Bitboard blackBishops = 0;
+    Bitboard blackRooks = 0;
+    Bitboard blackQueens = 0;
+    Bitboard blackKing = 0;
 
-    Bitboard whitePieces;
-    Bitboard blackPieces;
-    Bitboard occupied;
+    Bitboard whitePieces = 0;
+    Bitboard blackPieces = 0;
+    Bitboard occupied = 0;
 
     int castlingRights = 15; // 15 represents all rights active (1111 in binary)
     Square epSquare = SQ_NONE;
-};
 
+    int halfmoveClock = 0;
+    int fullmoveNumber = 1;
+};
 
 // Forward declarations for attack generators
 Bitboard knightAttacks(Bitboard knights);
@@ -83,16 +84,24 @@ inline int popLeastSignificantBit(Bitboard& bb) {
     bb &= bb - 1; // Clears the lowest bit
     return index;
 }
-struct Move
-{
+struct Move {
     Square from;
     Square to;
+
     int piece;
-    int capturedPiece; 
+    int capturedPiece;
+
     MoveType type = NORMAL;
 
+    // -1 means no promotion.
+    int promotionPiece = -1;
+
+    // State required for undo.
     int prevCastlingRights = 15;
     Square prevEpSquare = SQ_NONE;
+
+    int prevHalfmoveClock = 0;
+    int prevFullmoveNumber = 1;
 };
 
 
@@ -164,74 +173,240 @@ void updateOccupancy(Position& pos){
     pos.occupied = pos.whitePieces | pos.blackPieces;
 }
 
-Color parseFEN(Position& pos, const string& fen) {
-    // Reset the position struct completely
-    pos = Position{};
 
+bool parseFEN(
+    Position& pos,
+    const string& fen,
+    Color& sideToMove
+) {
     stringstream ss(fen);
-    string piecePlacement, sideToMove, castleStr, epStr;
-    ss >> piecePlacement >> sideToMove >> castleStr >> epStr;
 
-    // Parse Piece Placement
-    int rank = 7; // FEN starts from rank 8 (index 7) down to rank 1 (index 0)
+    string placement, side, castle, ep;
+    string halfmove, fullmove, extra;
+
+    if (!(ss >> placement >> side >> castle >> ep
+             >> halfmove >> fullmove)) {
+        return false;
+    }
+
+    if (ss >> extra) return false;
+
+    Position temp{};
+
+    // 1. Side to move
+    if (side == "w") {
+        sideToMove = WHITE;
+    } else if (side == "b") {
+        sideToMove = BLACK;
+    } else {
+        return false;
+    }
+
+    // 2. Piece placement
+    int rank = 7;
     int file = 0;
 
-    for (char c : piecePlacement) {
+    for (char c : placement) {
         if (c == '/') {
+            if (file != 8 || rank == 0)
+                return false;
+
             rank--;
             file = 0;
-        } else if (isdigit(c)) {
-            file += (c - '0'); // Skip empty squares
-        } else {
-            Square sq = static_cast<Square>(rank * 8 + file);
-            Bitboard mask = 1ULL << sq;
+            continue;
+        }
+
+        if (c >= '1' && c <= '8') {
+            file += c - '0';
+
+            if (file > 8)
+                return false;
+
+            continue;
+        }
+
+        if (file >= 8)
+            return false;
+
+        Square sq = static_cast<Square>(
+            rank * 8 + file
+        );
+
+        Bitboard mask = 1ULL << sq;
+
+        switch (c) {
+            case 'P': temp.whitePawns |= mask; break;
+            case 'N': temp.whiteKnights |= mask; break;
+            case 'B': temp.whiteBishops |= mask; break;
+            case 'R': temp.whiteRooks |= mask; break;
+            case 'Q': temp.whiteQueens |= mask; break;
+            case 'K': temp.whiteKing |= mask; break;
+
+            case 'p': temp.blackPawns |= mask; break;
+            case 'n': temp.blackKnights |= mask; break;
+            case 'b': temp.blackBishops |= mask; break;
+            case 'r': temp.blackRooks |= mask; break;
+            case 'q': temp.blackQueens |= mask; break;
+            case 'k': temp.blackKing |= mask; break;
+
+            default:
+                return false;
+        }
+
+        file++;
+    }
+
+    if (rank != 0 || file != 8)
+        return false;
+
+    updateOccupancy(temp);
+
+    // 3. Exactly one king per side
+    if (__builtin_popcountll(temp.whiteKing) != 1 ||
+        __builtin_popcountll(temp.blackKing) != 1) {
+        return false;
+    }
+
+    // 4. No overlapping pieces
+    Bitboard allPieces = 0;
+
+    Bitboard pieceBoards[] = {
+        temp.whitePawns, temp.whiteKnights,
+        temp.whiteBishops, temp.whiteRooks,
+        temp.whiteQueens, temp.whiteKing,
+        temp.blackPawns, temp.blackKnights,
+        temp.blackBishops, temp.blackRooks,
+        temp.blackQueens, temp.blackKing
+    };
+
+    for (Bitboard bb : pieceBoards) {
+        if (allPieces & bb)
+            return false;
+
+        allPieces |= bb;
+    }
+
+    // 5. Pawns cannot occupy first or eighth rank
+    const Bitboard RANK_1 = 0x00000000000000FFULL;
+    const Bitboard RANK_8 = 0xFF00000000000000ULL;
+
+    Bitboard allPawns =
+        temp.whitePawns | temp.blackPawns;
+
+    if (allPawns & (RANK_1 | RANK_8))
+        return false;
+
+    // 6. Castling rights
+    temp.castlingRights = 0;
+
+    if (castle != "-") {
+        for (char c : castle) {
+            int right = 0;
 
             switch (c) {
-                // White Pieces
-                case 'P': pos.whitePawns |= mask; break;
-                case 'N': pos.whiteKnights |= mask; break;
-                case 'B': pos.whiteBishops |= mask; break;
-                case 'R': pos.whiteRooks |= mask; break;
-                case 'Q': pos.whiteQueens |= mask; break;
-                case 'K': pos.whiteKing |= mask; break;
-                
-                // Black Pieces
-                case 'p': pos.blackPawns |= mask; break;
-                case 'n': pos.blackKnights |= mask; break;
-                case 'b': pos.blackBishops |= mask; break;
-                case 'r': pos.blackRooks |= mask; break;
-                case 'q': pos.blackQueens |= mask; break;
-                case 'k': pos.blackKing |= mask; break;
+                case 'K': right = WHITE_OO; break;
+                case 'Q': right = WHITE_OOO; break;
+                case 'k': right = BLACK_OO; break;
+                case 'q': right = BLACK_OOO; break;
+                default: return false;
             }
-            file++;
+
+            if (temp.castlingRights & right)
+                return false; // Duplicate right
+
+            temp.castlingRights |= right;
         }
     }
 
-    // Update all composite tracking masks (occupied, whitePieces, etc.)
-    updateOccupancy(pos);
+    // Castling rights must agree with piece placement.
+    if ((temp.castlingRights & WHITE_OO) &&
+        (!(temp.whiteKing & (1ULL << E1)) ||
+         !(temp.whiteRooks & (1ULL << H1))))
+        return false;
 
-    // Parse Castling Rights
-    pos.castlingRights = 0;
-    if (!castleStr.empty() && castleStr != "-") {
-        for (char c : castleStr) {
-            if (c == 'K') pos.castlingRights |= WHITE_OO;
-            if (c == 'Q') pos.castlingRights |= WHITE_OOO;
-            if (c == 'k') pos.castlingRights |= BLACK_OO;
-            if (c == 'q') pos.castlingRights |= BLACK_OOO;
+    if ((temp.castlingRights & WHITE_OOO) &&
+        (!(temp.whiteKing & (1ULL << E1)) ||
+         !(temp.whiteRooks & (1ULL << A1))))
+        return false;
+
+    if ((temp.castlingRights & BLACK_OO) &&
+        (!(temp.blackKing & (1ULL << E8)) ||
+         !(temp.blackRooks & (1ULL << H8))))
+        return false;
+
+    if ((temp.castlingRights & BLACK_OOO) &&
+        (!(temp.blackKing & (1ULL << E8)) ||
+         !(temp.blackRooks & (1ULL << A8))))
+        return false;
+
+    // 7. En-passant square
+    temp.epSquare = SQ_NONE;
+
+    if (ep != "-") {
+        if (ep.size() != 2 ||
+            ep[0] < 'a' || ep[0] > 'h' ||
+            ep[1] < '1' || ep[1] > '8') {
+            return false;
         }
+
+        int f = ep[0] - 'a';
+        int r = ep[1] - '1';
+
+        // White to move: target must be on rank 6.
+        // Black to move: target must be on rank 3.
+        if ((sideToMove == WHITE && r != 5) ||
+            (sideToMove == BLACK && r != 2)) {
+            return false;
+        }
+
+        Square target = static_cast<Square>(r * 8 + f);
+        Bitboard targetBB = 1ULL << target;
+
+        if (temp.occupied & targetBB)
+            return false;
+
+        if (sideToMove == WHITE) {
+            // Black pawn must be immediately behind target.
+            if (!(temp.blackPawns & (1ULL << (target - 8))))
+                return false;
+
+            // Its original square must now be empty.
+            if (temp.occupied & (1ULL << (target + 8)))
+                return false;
+        } else {
+            if (!(temp.whitePawns & (1ULL << (target + 8))))
+                return false;
+
+            if (temp.occupied & (1ULL << (target - 8)))
+                return false;
+        }
+
+        temp.epSquare = target;
     }
 
-    // Parse En Passant Target Square
-    if (epStr == "-" || epStr.empty()) {
-        pos.epSquare = SQ_NONE;
-    } else {
-        int f = epStr[0] - 'a';
-        int r = epStr[1] - '1';
-        pos.epSquare = static_cast<Square>(r * 8 + f);
+    // 8. Move counters
+    try {
+        size_t used1 = 0;
+        size_t used2 = 0;
+
+        int hm = stoi(halfmove, &used1);
+        int fm = stoi(fullmove, &used2);
+
+        if (used1 != halfmove.size() ||
+            used2 != fullmove.size() ||
+            hm < 0 || fm < 1) {
+            return false;
+        }
+
+        temp.halfmoveClock = hm;
+        temp.fullmoveNumber = fm;
+    }
+    catch (...) {
+        return false;
     }
 
-    // Return Side to Move safely at the bottom
-    return (sideToMove == "w") ? WHITE : BLACK;
+    pos = temp;
+    return true;
 }
 
 int getPieceAtSquare(const Position& pos, Square sq, Color side) {
@@ -254,33 +429,58 @@ int getPieceAtSquare(const Position& pos, Square sq, Color side) {
     return -1; // No piece found
 }
 
-bool isSquareAttacked(const Position& pos, Square sq, Color attackerColor){
+// Main version: allows custom occupancy
+bool isSquareAttacked(
+    const Position& pos,
+    Square sq,
+    Color attackerColor,
+    Bitboard occupied
+) {
     Bitboard target = 1ULL << sq;
+
     if (attackerColor == WHITE) {
-        // If a White pawn is down-left or down-right of the square, it attacks it
         Bitboard attackers = 0;
         attackers |= (target >> 7) & ~FILE_A;
         attackers |= (target >> 9) & ~FILE_H;
-        if (attackers & pos.whitePawns) return true;
 
+        if (attackers & pos.whitePawns) return true;
         if (knightAttacks(target) & pos.whiteKnights) return true;
         if (kingAttacks(target) & pos.whiteKing) return true;
-        if (bishopAttacks(sq, pos.occupied) & (pos.whiteBishops | pos.whiteQueens)) return true;
-        if (rookAttacks(sq, pos.occupied) & (pos.whiteRooks | pos.whiteQueens)) return true;
-    } 
+
+        if (bishopAttacks(sq, occupied) &
+            (pos.whiteBishops | pos.whiteQueens)) return true;
+
+        if (rookAttacks(sq, occupied) &
+            (pos.whiteRooks | pos.whiteQueens)) return true;
+    }
     else {
-        // If a Black pawn is up-left or up-right of the square, it attacks it
         Bitboard attackers = 0;
         attackers |= (target << 9) & ~FILE_A;
         attackers |= (target << 7) & ~FILE_H;
-        if (attackers & pos.blackPawns) return true;
 
+        if (attackers & pos.blackPawns) return true;
         if (knightAttacks(target) & pos.blackKnights) return true;
         if (kingAttacks(target) & pos.blackKing) return true;
-        if (bishopAttacks(sq, pos.occupied) & (pos.blackBishops | pos.blackQueens)) return true;
-        if (rookAttacks(sq, pos.occupied) & (pos.blackRooks | pos.blackQueens)) return true;
+
+        if (bishopAttacks(sq, occupied) &
+            (pos.blackBishops | pos.blackQueens)) return true;
+
+        if (rookAttacks(sq, occupied) &
+            (pos.blackRooks | pos.blackQueens)) return true;
     }
+
     return false;
+}
+
+// Wrapper: uses the position's normal occupancy
+bool isSquareAttacked(
+    const Position& pos,
+    Square sq,
+    Color attackerColor
+) {
+    return isSquareAttacked(
+        pos, sq, attackerColor, pos.occupied
+    );
 }
 
 vector<Move> generateMoves(const Position& pos, Color side) {
@@ -897,7 +1097,19 @@ int evaluate(const Position& pos) {
 
 
 int main(){
-    Position pos = createStartingPosition();
+    Position pos;
+    Color sideToMove;
+
+    string startFen =
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    if (!parseFEN(pos, startFen, sideToMove)) {
+        cerr << "Invalid FEN\n";
+        return 1;
+    }
+
+    cout << "--- Starting Position Evaluation ---\n";
+    cout << "Score: " << evaluate(pos) << " (Expected: 0)\n";
     // printBoard(pos);
     // cout << "PRINTING AFTER MOVING A PAWN\n";
     // moveWhitePawn(pos, E2, E4);
@@ -1014,15 +1226,17 @@ int main(){
     // cout << "Depth 2 nodes: " << perft(2, pos, sideToMove) << " (Expected: 400)\n";
     // cout << "Depth 3 nodes: " << perft(3, pos, sideToMove) << " (Expected: 8902)\n";
 
-    string startFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    parseFEN(pos, startFen);
-    cout << "--- Starting Position Evaluation ---\n";
-    cout << "Score: " << evaluate(pos) << " (Expected: 0)\n\n";
 
-    string whiteWinningFen = "rnb1kbnr/pppppppp/8/8/4Q3/8/PPPP1PPP/RNB1KBNR w KQkq - 0 1";
-    parseFEN(pos, whiteWinningFen);
+    string whiteWinningFen =
+    "rnb1kbnr/pppppppp/8/8/4Q3/8/PPPP1PPP/RNB1KBNR w KQkq - 0 1";
+
+    if (!parseFEN(pos, whiteWinningFen, sideToMove)) {
+        cerr << "Invalid FEN\n";
+        return 1;
+    }
+
     cout << "--- White Advantage Position Evaluation ---\n";
-    cout << "Score: " << evaluate(pos) << " centipawns (Positive means White leads)\n";
+    cout << "Score: " << evaluate(pos) << " centipawns\n";
 
     return 0;
 }
