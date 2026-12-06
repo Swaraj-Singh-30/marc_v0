@@ -1974,17 +1974,36 @@ int scoreMove(const Move& move) {
 }
 
 
+bool sameMove(const Move& a, const Move& b) {
+    return a.from == b.from &&
+           a.to == b.to &&
+           a.promotionPiece == b.promotionPiece &&
+           a.type == b.type;
+}
+
+
 // Sort moves from highest priority to lowest priority.
 
-void orderMoves(vector<Move>& moves) {
+void orderMoves(vector<Move>& moves,
+                const Move* preferredMove = nullptr) {
 
-    stable_sort(
-        moves.begin(),
-        moves.end(),
-        [](const Move& a, const Move& b) {
+    stable_sort(moves.begin(), moves.end(),
+        [preferredMove](const Move& a, const Move& b) {
+
+            bool aPreferred = preferredMove &&
+                              sameMove(a, *preferredMove);
+
+            bool bPreferred = preferredMove &&
+                              sameMove(b, *preferredMove);
+
+            // Previous iteration's best move gets highest priority.
+            if (aPreferred != bPreferred) {
+                return aPreferred;
+            }
+
+            // Otherwise, use normal move ordering.
             return scoreMove(a) > scoreMove(b);
-        }
-    );
+        });
 }
 
 // Recursive Negamax search with Alpha-Beta pruning.
@@ -2064,11 +2083,13 @@ int negamax(
 
 
 // Searches the root position and returns the best move.
-SearchResult searchBestMove(
-    Position& pos,
-    Color side,
-    int depth
-) {
+string moveToString(const Move& move);
+
+SearchResult searchAtDepth(Position& pos,
+                           Color side,
+                           int depth,
+                           const Move* preferredMove = nullptr) {
+
     SearchResult result;
     SearchStats stats;
 
@@ -2076,31 +2097,25 @@ SearchResult searchBestMove(
 
     vector<Move> moves = getLegalMoves(pos, side);
 
-    // Handle checkmate and stalemate at the root.
     if (moves.empty()) {
-        result.score = isInCheck(pos, side)
-            ? -MATE_SCORE
-            : 0;
-
+        result.score = isInCheck(pos, side) ? -MATE_SCORE : 0;
         result.nodes = stats.nodes;
         return result;
     }
 
-    orderMoves(moves);
-
-    // Handle draw positions.
-    if (isFiftyMoveDraw(pos) ||
-        isInsufficientMaterial(pos)) {
+    if (isFiftyMoveDraw(pos) || isInsufficientMaterial(pos)) {
         result.score = 0;
         result.nodes = stats.nodes;
         return result;
     }
 
+    // Prioritise the previous iteration's best move.
+    orderMoves(moves, preferredMove);
+
     Color nextSide = (side == WHITE) ? BLACK : WHITE;
 
     int alpha = -SEARCH_INFINITY;
     int beta = SEARCH_INFINITY;
-
     int bestScore = -SEARCH_INFINITY;
 
     for (Move& move : moves) {
@@ -2138,6 +2153,61 @@ SearchResult searchBestMove(
     result.nodes = stats.nodes;
 
     return result;
+}
+
+SearchResult searchBestMove(Position& pos,
+                            Color side,
+                            int maxDepth) {
+
+    SearchResult finalResult;
+
+    if (maxDepth < 1) {
+        return finalResult;
+    }
+
+    uint64_t totalNodes = 0;
+
+    Move previousBestMove{};
+    bool hasPreviousBestMove = false;
+
+    // Search progressively deeper.
+    for (int depth = 1; depth <= maxDepth; depth++) {
+
+        cout << "\nSearching depth " << depth << "...\n";
+
+        const Move* preferredMove =
+            hasPreviousBestMove ? &previousBestMove : nullptr;
+
+        SearchResult iterationResult = searchAtDepth(
+            pos,
+            side,
+            depth,
+            preferredMove
+        );
+
+        totalNodes += iterationResult.nodes;
+
+        // Preserve the most recently completed iteration.
+        finalResult = iterationResult;
+        finalResult.nodes = totalNodes;
+
+        if (!iterationResult.hasBestMove) {
+            break;
+        }
+
+        previousBestMove = iterationResult.bestMove;
+        hasPreviousBestMove = true;
+
+        cout << "Depth: " << depth
+             << " | Best move: " << moveToString(iterationResult.bestMove)
+             << " | Evaluation: " << iterationResult.score
+             << " cp"
+             << " | Nodes: " << iterationResult.nodes
+             << " | Total nodes: " << totalNodes
+             << "\n";
+    }
+
+    return finalResult;
 }
 
 
