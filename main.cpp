@@ -2006,43 +2006,157 @@ void orderMoves(vector<Move>& moves,
         });
 }
 
-// Recursive Negamax search with Alpha-Beta pruning.
-int negamax(
-    Position& pos,
-    Color side,
-    int depth,
-    int alpha,
-    int beta,
-    int ply,
-    SearchStats& stats
-) {
+
+const int MAX_QUIESCENCE_PLY = 16;
+
+int quiescence(Position& pos,
+               Color side,
+               int alpha,
+               int beta,
+               int ply,
+               SearchStats& stats,
+               int qply = 0) {
+
     stats.nodes++;
+
+    bool inCheck = isInCheck(pos, side);
 
     // Generate legal moves to detect checkmate and stalemate.
     vector<Move> moves = getLegalMoves(pos, side);
 
-    // Terminal positions must be handled before static evaluation.
     if (moves.empty()) {
-        if (isInCheck(pos, side)) {
-            // Prefer faster checkmates and delay being checkmated.
+        if (inCheck) {
             return -MATE_SCORE + ply;
         }
-
-        // Stalemate.
-        return 0;
-    }
-    orderMoves(moves);
-
-    // Draw detection.
-    if (isFiftyMoveDraw(pos) ||
-        isInsufficientMaterial(pos)) {
         return 0;
     }
 
-    // Leaf node: evaluate the position.
-    if (depth == 0) {
+    if (isFiftyMoveDraw(pos) || isInsufficientMaterial(pos)) {
+        return 0;
+    }
+
+    // Safety limit to prevent excessively long tactical sequences.
+    if (qply >= MAX_QUIESCENCE_PLY) {
         return evaluateForSide(pos, side);
     }
+
+    int bestScore = -SEARCH_INFINITY;
+
+    // Stand-pat evaluation is allowed only when not in check.
+    if (!inCheck) {
+
+        int standPat = evaluateForSide(pos, side);
+
+        if (standPat >= beta) {
+            return standPat;
+        }
+
+        if (standPat > alpha) {
+            alpha = standPat;
+        }
+
+        bestScore = standPat;
+    }
+
+    vector<Move> tacticalMoves;
+
+    if (inCheck) {
+
+        // When in check, search every legal evasion.
+        tacticalMoves = moves;
+
+    } else {
+
+        // Otherwise, search captures and promotions only.
+        for (const Move& move : moves) {
+
+            bool isCapture = move.capturedPiece != -1 ||
+                             move.type == EN_PASSANT;
+
+            bool isPromotion = move.promotionPiece != -1;
+
+            if (isCapture || isPromotion) {
+                tacticalMoves.push_back(move);
+            }
+        }
+    }
+
+    // Reuse your existing MVV-LVA and promotion ordering.
+    orderMoves(tacticalMoves);
+
+    Color nextSide = (side == WHITE) ? BLACK : WHITE;
+
+    for (Move& move : tacticalMoves) {
+
+        makeMove(pos, move, side);
+
+        int score = -quiescence(
+            pos,
+            nextSide,
+            -beta,
+            -alpha,
+            ply + 1,
+            stats,
+            qply + 1
+        );
+
+        undoMove(pos, move, side);
+
+        if (score > bestScore) {
+            bestScore = score;
+        }
+
+        if (score > alpha) {
+            alpha = score;
+        }
+
+        // Beta cutoff.
+        if (alpha >= beta) {
+            break;
+        }
+    }
+
+    return bestScore;
+}
+
+// Recursive Negamax search with Alpha-Beta pruning.
+int negamax(Position& pos,
+            Color side,
+            int depth,
+            int alpha,
+            int beta,
+            int ply,
+            SearchStats& stats) {
+
+    // At depth zero, continue searching tactical positions.
+    // Quiescence counts this node itself.
+    if (depth <= 0) {
+        return quiescence(
+            pos,
+            side,
+            alpha,
+            beta,
+            ply,
+            stats
+        );
+    }
+
+    stats.nodes++;
+
+    vector<Move> moves = getLegalMoves(pos, side);
+
+    if (moves.empty()) {
+        if (isInCheck(pos, side)) {
+            return -MATE_SCORE + ply;
+        }
+        return 0;
+    }
+
+    if (isFiftyMoveDraw(pos) || isInsufficientMaterial(pos)) {
+        return 0;
+    }
+
+    orderMoves(moves);
 
     Color nextSide = (side == WHITE) ? BLACK : WHITE;
 
@@ -2072,7 +2186,6 @@ int negamax(
             alpha = score;
         }
 
-        // Alpha-Beta cutoff.
         if (alpha >= beta) {
             break;
         }
