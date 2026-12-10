@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <random>
 #include <algorithm>
+#include <string>
 
 using namespace std;
 
@@ -2101,11 +2102,11 @@ int quiescence(Position& pos,
         return 0;
     }
 
-    // Safety limit to prevent excessively long tactical sequences.
-    if (qply >= MAX_QUIESCENCE_PLY) {
+    // Apply the quiescence limit only when the side
+    // to move is NOT in check.
+    if (qply >= MAX_QUIESCENCE_PLY && !inCheck) {
         return evaluateForSide(pos, side);
     }
-
     int bestScore = -SEARCH_INFINITY;
 
     // Stand-pat evaluation is allowed only when not in check.
