@@ -2445,7 +2445,9 @@ SearchResult searchAtDepth(Position& pos,
 
 SearchResult searchBestMove(Position& pos,
                             Color side,
-                            int maxDepth) {
+                            int maxDepth,
+                            bool verbose = true,
+                            bool uciOutput = false) {
 
     SearchResult finalResult;
 
@@ -2465,7 +2467,9 @@ SearchResult searchBestMove(Position& pos,
     // Search progressively deeper.
     for (int depth = 1; depth <= maxDepth; depth++) {
 
-        cout << "\nSearching depth " << depth << "...\n";
+        if (verbose) {
+            cout << "\nSearching depth " << depth << "...\n";
+}
 
         const Move* preferredMove =
             hasPreviousBestMove ? &previousBestMove : nullptr;
@@ -2490,15 +2494,25 @@ SearchResult searchBestMove(Position& pos,
         previousBestMove = iterationResult.bestMove;
         hasPreviousBestMove = true;
 
+        if (verbose && iterationResult.hasBestMove) {
         cout << "Depth: " << depth
-             << " | Best move: " << moveToString(iterationResult.bestMove)
-             << " | Evaluation: " << iterationResult.score
-             << " cp"
-             << " | Nodes: " << iterationResult.nodes
-             << " | Total nodes: " << totalNodes
-             << " | TT Hits: " << iterationResult.ttHits
-             << " | TT Cutoffs: " << iterationResult.ttCutoffs
-             << "\n";
+        << " | Best move: " << moveToString(iterationResult.bestMove)
+        << " | Evaluation: " << iterationResult.score
+        << " cp"
+        << " | Nodes: " << iterationResult.nodes
+        << " | Total nodes: " << totalNodes
+        << " | TT Hits: " << iterationResult.ttHits
+        << " | TT Cutoffs: " << iterationResult.ttCutoffs
+        << "\n";
+    }
+
+    if (uciOutput) {
+    cout << "info depth " << depth
+         << " score cp " << iterationResult.score
+         << " nodes " << totalNodes
+         << endl;
+}
+
     }
 
     return finalResult;
@@ -2697,8 +2711,143 @@ cout << "========================================\n";
 }
 
 // UCI LOOP
+bool parseUCIMove(
+    Position& pos,
+    Color side,
+    const string& moveText,
+    Move& result
+) {
+    if (moveText.size() != 4 && moveText.size() != 5) {
+        return false;
+    }
 
+    // Validate source and destination squares.
+    if (moveText[0] < 'a' || moveText[0] > 'h' ||
+        moveText[1] < '1' || moveText[1] > '8' ||
+        moveText[2] < 'a' || moveText[2] > 'h' ||
+        moveText[3] < '1' || moveText[3] > '8') {
+        return false;
+    }
+
+    int fromFile = moveText[0] - 'a';
+    int fromRank = moveText[1] - '1';
+
+    int toFile = moveText[2] - 'a';
+    int toRank = moveText[3] - '1';
+
+    Square from = static_cast<Square>(fromRank * 8 + fromFile);
+    Square to = static_cast<Square>(toRank * 8 + toFile);
+
+    int promotionPiece = -1;
+
+    if (moveText.size() == 5) {
+        switch (tolower(moveText[4])) {
+            case 'q': promotionPiece = QUEEN; break;
+            case 'r': promotionPiece = ROOK; break;
+            case 'b': promotionPiece = BISHOP; break;
+            case 'n': promotionPiece = KNIGHT; break;
+            default: return false;
+        }
+    }
+
+    // Match against generated legal moves.
+    vector<Move> legalMoves = getLegalMoves(pos, side);
+
+    for (const Move& move : legalMoves) {
+        if (move.from == from &&
+            move.to == to &&
+            move.promotionPiece == promotionPiece) {
+
+            result = move;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool handlePositionCommand(
+    const string& line,
+    Position& pos,
+    Color& sideToMove
+) {
+    istringstream input(line);
+
+    string command, mode;
+    input >> command >> mode;
+
+    Position newPos{};
+    Color newSide;
+
+    // ----------------------------------------
+    // position startpos
+    // ----------------------------------------
+    if (mode == "startpos") {
+        newPos = createStartingPosition();
+        newSide = WHITE;
+    }
+
+    // ----------------------------------------
+    // position fen <FEN>
+    // ----------------------------------------
+    else if (mode == "fen") {
+        string placement, side, castle;
+        string ep, halfmove, fullmove;
+
+        if (!(input >> placement >> side >> castle
+                    >> ep >> halfmove >> fullmove)) {
+            return false;
+        }
+
+        string fen = placement + " " + side + " " +
+                     castle + " " + ep + " " +
+                     halfmove + " " + fullmove;
+
+        if (!parseFEN(newPos, fen, newSide)) {
+            return false;
+        }
+    }
+    else {
+        return false;
+    }
+
+    // Optional move list.
+    string nextToken;
+
+    if (input >> nextToken) {
+        if (nextToken != "moves") {
+            return false;
+        }
+
+        string moveText;
+
+        while (input >> moveText) {
+            Move move;
+
+            if (!parseUCIMove(
+                    newPos,
+                    newSide,
+                    moveText,
+                    move)) {
+                return false;
+            }
+
+            makeMove(newPos, move, newSide);
+
+            newSide = (newSide == WHITE) ? BLACK : WHITE;
+        }
+    }
+
+    // Commit only after the entire command is valid.
+    pos = newPos;
+    sideToMove = newSide;
+
+    return true;
+}
 void uciLoop() {
+    Position pos = createStartingPosition();
+    Color sideToMove = WHITE;
+
     string line;
 
     while (getline(cin, line)) {
@@ -2716,15 +2865,63 @@ void uciLoop() {
             cout << "id author Swaraj Singh" << endl;
             cout << "uciok" << endl;
         }
+
         else if (command == "isready") {
             cout << "readyok" << endl;
         }
+
+        else if (command == "position") {
+            if (handlePositionCommand(
+                    line,
+                    pos,
+                    sideToMove)) {
+                cout << "info string position set successfully"
+                     << endl;
+            } else {
+                cout << "info string invalid position command"
+                     << endl;
+            }
+        }
+
+        else if (command == "ucinewgame") {
+    pos = createStartingPosition();
+    sideToMove = WHITE;
+    clearTranspositionTable();
+}
+
+        else if (command == "go") {
+    string option;
+    int depth = 0;
+
+    input >> option;
+
+    if (option != "depth" || !(input >> depth) ||
+        depth < 1 || depth > 64) {
+        cout << "info string currently only go depth 1-64 is supported"
+             << endl;
+        continue;
+    }
+
+    SearchResult result = searchBestMove(
+        pos,
+        sideToMove,
+        depth,
+        false,  // Disable human-readable output.
+        true    // Enable UCI info output.
+    );
+
+    if (result.hasBestMove) {
+        cout << "bestmove " << moveToString(result.bestMove) << endl;
+    } else {
+        cout << "bestmove 0000" << endl;
+    }
+}
+
         else if (command == "quit") {
             break;
         }
     }
 }
-
 
 int main(int argc, char* argv[]) {
     if (argc == 2 && string(argv[1]) == "--test") {
