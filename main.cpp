@@ -1914,10 +1914,6 @@ int evaluate(const Position& pos) {
 const int SEARCH_INFINITY = 32000;
 const int MATE_SCORE = 30000;
 
-
-const int SEARCH_INFINITY = 32000;
-const int MATE_SCORE = 30000;
-
 struct SearchStats {
     uint64_t nodes = 0;
     uint64_t ttHits = 0;
@@ -1929,6 +1925,8 @@ struct SearchResult {
     bool hasBestMove = false;
     int score = 0;
     uint64_t nodes = 0;
+    uint64_t ttHits = 0;
+    uint64_t ttCutoffs = 0;
 };
 
 // ============================================
@@ -2215,8 +2213,8 @@ int negamax(Position& pos,
 
     uint64_t key = pos.zobristKey;
 
-    TTEntry& entry =
-        transpositionTable()[key % TT_SIZE];
+    size_t ttIndex = key % TT_SIZE;
+        TTEntry& entry = transpositionTable()[ttIndex];
 
     Move ttMove{};
     bool hasTTMove = false;
@@ -2345,21 +2343,23 @@ int negamax(Position& pos,
     }
 
     // Prefer keeping deeper entries for the same key.
-    if (entry.key != key ||
-        depth >= entry.depth ||
-        entry.halfmoveClock != pos.halfmoveClock) {
+    TTEntry& storeEntry = transpositionTable()[ttIndex];
 
-        entry.key = key;
-        entry.depth = depth;
-        entry.score = scoreToTT(bestScore, ply);
-        entry.halfmoveClock = pos.halfmoveClock;
-        entry.flag = flag;
+if (storeEntry.key != key ||
+    depth >= storeEntry.depth ||
+    storeEntry.halfmoveClock != pos.halfmoveClock) {
 
-        entry.hasBestMove = hasBestMove;
+    storeEntry.key = key;
+    storeEntry.depth = depth;
+    storeEntry.score = scoreToTT(bestScore, ply);
+    storeEntry.halfmoveClock = pos.halfmoveClock;
+    storeEntry.flag = flag;
 
-        if (hasBestMove)
-            entry.bestMove = bestMove;
-    }
+    storeEntry.hasBestMove = hasBestMove;
+
+    if (hasBestMove)
+        storeEntry.bestMove = bestMove;
+}
 
     return bestScore;
 }
@@ -2436,6 +2436,9 @@ SearchResult searchAtDepth(Position& pos,
     result.score = bestScore;
     result.nodes = stats.nodes;
 
+    result.ttHits = stats.ttHits;
+    result.ttCutoffs = stats.ttCutoffs;
+
     return result;
 }
 
@@ -2492,6 +2495,8 @@ SearchResult searchBestMove(Position& pos,
              << " cp"
              << " | Nodes: " << iterationResult.nodes
              << " | Total nodes: " << totalNodes
+             << " | TT Hits: " << iterationResult.ttHits
+             << " | TT Cutoffs: " << iterationResult.ttCutoffs
              << "\n";
     }
 
