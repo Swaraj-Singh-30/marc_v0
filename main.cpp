@@ -1914,8 +1914,14 @@ int evaluate(const Position& pos) {
 const int SEARCH_INFINITY = 32000;
 const int MATE_SCORE = 30000;
 
+
+const int SEARCH_INFINITY = 32000;
+const int MATE_SCORE = 30000;
+
 struct SearchStats {
     uint64_t nodes = 0;
+    uint64_t ttHits = 0;
+    uint64_t ttCutoffs = 0;
 };
 
 struct SearchResult {
@@ -1924,6 +1930,68 @@ struct SearchResult {
     int score = 0;
     uint64_t nodes = 0;
 };
+
+// ============================================
+// TRANSPOSITION TABLE
+// ============================================
+
+enum TTFlag {
+    TT_EXACT,
+    TT_LOWERBOUND,
+    TT_UPPERBOUND
+};
+
+struct TTEntry {
+    uint64_t key = 0;
+    int depth = -1;
+    int score = 0;
+    int halfmoveClock = 0;
+
+    TTFlag flag = TT_EXACT;
+
+    Move bestMove{};
+    bool hasBestMove = false;
+};
+
+const size_t TT_SIZE = 1ULL << 18;
+
+// Static table: allocated once and reused.
+vector<TTEntry>& transpositionTable() {
+    static vector<TTEntry> table(TT_SIZE);
+    return table;
+}
+
+void clearTranspositionTable() {
+    fill(
+        transpositionTable().begin(),
+        transpositionTable().end(),
+        TTEntry{}
+    );
+}
+
+// Convert mate scores before storing them.
+// This makes mate distance independent of the current search ply.
+int scoreToTT(int score, int ply) {
+    if (score > MATE_SCORE - 1000)
+        return score + ply;
+
+    if (score < -MATE_SCORE + 1000)
+        return score - ply;
+
+    return score;
+}
+
+// Reverse the conversion when retrieving a score.
+int scoreFromTT(int score, int ply) {
+    if (score > MATE_SCORE - 1000)
+        return score - ply;
+
+    if (score < -MATE_SCORE + 1000)
+        return score + ply;
+
+    return score;
+}
+
 
 // Returns the score from the perspective of the side to move.
 int evaluateForSide(const Position& pos, Color side) {
@@ -2120,6 +2188,7 @@ int quiescence(Position& pos,
 }
 
 // Recursive Negamax search with Alpha-Beta pruning.
+
 int negamax(Position& pos,
             Color side,
             int depth,
@@ -2128,39 +2197,107 @@ int negamax(Position& pos,
             int ply,
             SearchStats& stats) {
 
-    // At depth zero, continue searching tactical positions.
-    // Quiescence counts this node itself.
+    // Quiescence handles depth-zero nodes.
     if (depth <= 0) {
         return quiescence(
-            pos,
-            side,
-            alpha,
-            beta,
-            ply,
-            stats
+            pos, side, alpha, beta, ply, stats
         );
     }
 
     stats.nodes++;
 
+    const int alphaOriginal = alpha;
+    const int betaOriginal = beta;
+
+    // ========================================
+    // 1. PROBE TRANSPOSITION TABLE
+    // ========================================
+
+    uint64_t key = pos.zobristKey;
+
+    TTEntry& entry =
+        transpositionTable()[key % TT_SIZE];
+
+    Move ttMove{};
+    bool hasTTMove = false;
+
+    if (entry.depth >= 0 && entry.key == key) {
+
+        stats.ttHits++;
+
+        // The move is useful for ordering even if
+        // the cached score cannot safely be reused.
+        if (entry.hasBestMove) {
+            ttMove = entry.bestMove;
+            hasTTMove = true;
+        }
+
+        // Halfmove clock must match because the
+        // fifty-move rule affects the search score.
+        if (entry.halfmoveClock == pos.halfmoveClock &&
+            entry.depth >= depth) {
+
+            int ttScore = scoreFromTT(
+                entry.score, ply
+            );
+
+            if (entry.flag == TT_EXACT) {
+                stats.ttCutoffs++;
+                return ttScore;
+            }
+
+            if (entry.flag == TT_LOWERBOUND &&
+                ttScore >= beta) {
+                stats.ttCutoffs++;
+                return ttScore;
+            }
+
+            if (entry.flag == TT_UPPERBOUND &&
+                ttScore <= alpha) {
+                stats.ttCutoffs++;
+                return ttScore;
+            }
+        }
+    }
+
+    // ========================================
+    // 2. GENERATE LEGAL MOVES
+    // ========================================
+
     vector<Move> moves = getLegalMoves(pos, side);
 
     if (moves.empty()) {
-        if (isInCheck(pos, side)) {
+        if (isInCheck(pos, side))
             return -MATE_SCORE + ply;
-        }
+
         return 0;
     }
 
-    if (isFiftyMoveDraw(pos) || isInsufficientMaterial(pos)) {
+    if (isFiftyMoveDraw(pos) ||
+        isInsufficientMaterial(pos)) {
         return 0;
     }
 
-    orderMoves(moves);
+    // ========================================
+    // 3. MOVE ORDERING
+    // ========================================
 
-    Color nextSide = (side == WHITE) ? BLACK : WHITE;
+    orderMoves(
+        moves,
+        hasTTMove ? &ttMove : nullptr
+    );
+
+    Color nextSide =
+        (side == WHITE) ? BLACK : WHITE;
 
     int bestScore = -SEARCH_INFINITY;
+
+    Move bestMove{};
+    bool hasBestMove = false;
+
+    // ========================================
+    // 4. NEGAMAX + ALPHA-BETA
+    // ========================================
 
     for (Move& move : moves) {
 
@@ -2180,19 +2317,53 @@ int negamax(Position& pos,
 
         if (score > bestScore) {
             bestScore = score;
+            bestMove = move;
+            hasBestMove = true;
         }
 
-        if (score > alpha) {
+        if (score > alpha)
             alpha = score;
-        }
 
-        if (alpha >= beta) {
+        if (alpha >= beta)
             break;
-        }
+    }
+
+    // ========================================
+    // 5. STORE RESULT IN TRANSPOSITION TABLE
+    // ========================================
+
+    TTFlag flag;
+
+    if (bestScore <= alphaOriginal) {
+        flag = TT_UPPERBOUND;
+    }
+    else if (bestScore >= betaOriginal) {
+        flag = TT_LOWERBOUND;
+    }
+    else {
+        flag = TT_EXACT;
+    }
+
+    // Prefer keeping deeper entries for the same key.
+    if (entry.key != key ||
+        depth >= entry.depth ||
+        entry.halfmoveClock != pos.halfmoveClock) {
+
+        entry.key = key;
+        entry.depth = depth;
+        entry.score = scoreToTT(bestScore, ply);
+        entry.halfmoveClock = pos.halfmoveClock;
+        entry.flag = flag;
+
+        entry.hasBestMove = hasBestMove;
+
+        if (hasBestMove)
+            entry.bestMove = bestMove;
     }
 
     return bestScore;
 }
+
 
 
 // Searches the root position and returns the best move.
@@ -2273,6 +2444,10 @@ SearchResult searchBestMove(Position& pos,
                             int maxDepth) {
 
     SearchResult finalResult;
+
+    // Start each independent root search with a clean table.
+    // Entries remain available across all iterative-deepening depths.
+    clearTranspositionTable();
 
     if (maxDepth < 1) {
         return finalResult;
