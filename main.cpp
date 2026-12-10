@@ -2535,7 +2535,7 @@ string moveToString(const Move& move) {
     return result;
 }
 
-int main() {
+int runTests() {
 
     struct PerftTest {
         string name;
@@ -2694,4 +2694,48 @@ cout << "========================================\n";
     cout << "========================================\n";
 
     return totalFailed == 0 ? 0 : 1;
+}
+
+// UCI LOOP
+
+void uciLoop() {
+    string line;
+
+    while (getline(cin, line)) {
+        istringstream input(line);
+        string command;
+
+        input >> command;
+
+        if (command.empty()) {
+            continue;
+        }
+
+        if (command == "uci") {
+            cout << "id name MARC" << endl;
+            cout << "id author Swaraj Singh" << endl;
+            cout << "uciok" << endl;
+        }
+        else if (command == "isready") {
+            cout << "readyok" << endl;
+        }
+        else if (command == "quit") {
+            break;
+        }
+    }
+}
+
+
+int main(int argc, char* argv[]) {
+    if (argc == 2 && string(argv[1]) == "--test") {
+        return runTests();
+    }
+
+    if (argc == 1) {
+        uciLoop();
+        return 0;
+    }
+
+    cerr << "Usage: ./build/marc [--test]\n";
+    return 1;
 }

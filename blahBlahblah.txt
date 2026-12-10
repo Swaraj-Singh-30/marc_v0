@@ -1,7 +1,9 @@
 build it once 
 
 cmake -B build
-cmake --build build
+cmake --build build // TO build your main function
+
+./build/marc --test // To build your test functions
 
 run 
 ./build/marc
