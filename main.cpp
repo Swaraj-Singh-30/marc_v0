@@ -1906,39 +1906,85 @@ const int KING_MIDDLE_PST[64] = {
 // Main Static Evaluation Function
 int evaluate(const Position& pos) {
     int score = 0;
+    Bitboard wp = pos.whitePawns, wn = pos.whiteKnights;
+    Bitboard wb = pos.whiteBishops, wr = pos.whiteRooks;
+    Bitboard wq = pos.whiteQueens, wk = pos.whiteKing;
+    Bitboard bp = pos.blackPawns, bn = pos.blackKnights;
+    Bitboard bb = pos.blackBishops, br = pos.blackRooks;
+    Bitboard bq = pos.blackQueens, bk = pos.blackKing;
 
-    // We make copies because popLeastSignificantBit mutates the bitboard
-    Bitboard wp = pos.whitePawns;
-    Bitboard wn = pos.whiteKnights;
-    Bitboard wb = pos.whiteBishops;
-    Bitboard wr = pos.whiteRooks;
-    Bitboard wq = pos.whiteQueens;
-    Bitboard wk = pos.whiteKing;
+    while (wp) { int sq=popLeastSignificantBit(wp); score += PIECE_VALUES[PAWN]+PAWN_PST[sq]; }
+    while (wn) { int sq=popLeastSignificantBit(wn); score += PIECE_VALUES[KNIGHT]+KNIGHT_PST[sq]; }
+    while (wb) { int sq=popLeastSignificantBit(wb); score += PIECE_VALUES[BISHOP]+BISHOP_PST[sq]; }
+    while (wr) { int sq=popLeastSignificantBit(wr); score += PIECE_VALUES[ROOK]+ROOK_PST[sq]; }
+    while (wq) { int sq=popLeastSignificantBit(wq); score += PIECE_VALUES[QUEEN]+QUEEN_PST[sq]; }
+    while (wk) { int sq=popLeastSignificantBit(wk); score += PIECE_VALUES[KING]+KING_MIDDLE_PST[sq]; }
+    while (bp) { int sq=popLeastSignificantBit(bp); score -= PIECE_VALUES[PAWN]+PAWN_PST[sq^56]; }
+    while (bn) { int sq=popLeastSignificantBit(bn); score -= PIECE_VALUES[KNIGHT]+KNIGHT_PST[sq^56]; }
+    while (bb) { int sq=popLeastSignificantBit(bb); score -= PIECE_VALUES[BISHOP]+BISHOP_PST[sq^56]; }
+    while (br) { int sq=popLeastSignificantBit(br); score -= PIECE_VALUES[ROOK]+ROOK_PST[sq^56]; }
+    while (bq) { int sq=popLeastSignificantBit(bq); score -= PIECE_VALUES[QUEEN]+QUEEN_PST[sq^56]; }
+    while (bk) { int sq=popLeastSignificantBit(bk); score -= PIECE_VALUES[KING]+KING_MIDDLE_PST[sq^56]; }
 
-    Bitboard bp = pos.blackPawns;
-    Bitboard bn = pos.blackKnights;
-    Bitboard bb = pos.blackBishops;
-    Bitboard br = pos.blackRooks;
-    Bitboard bq = pos.blackQueens;
-    Bitboard bk = pos.blackKing;
+    // Pawn structure: doubled and isolated pawns are liabilities;
+    // passed pawns receive a rank-scaled bonus.
+    auto pawnStructure = [](Bitboard own, Bitboard enemy, bool white) {
+        int value = 0;
+        int fileCount[8] = {};
+        Bitboard scan = own;
+        while (scan) { int sq=popLeastSignificantBit(scan); ++fileCount[sq%8]; }
+        for (int f=0; f<8; ++f) {
+            if (fileCount[f] > 1) value -= 14 * (fileCount[f]-1);
+            if (fileCount[f] && (f==0 || fileCount[f-1]==0) && (f==7 || fileCount[f+1]==0))
+                value -= 12 * fileCount[f];
+        }
+        scan = own;
+        while (scan) {
+            int sq=popLeastSignificantBit(scan), file=sq%8, rank=sq/8;
+            bool passed=true;
+            for (int ef=max(0,file-1); ef<=min(7,file+1); ++ef) {
+                Bitboard fileMask=0x0101010101010101ULL << ef;
+                Bitboard enemyOnFile=enemy & fileMask;
+                while (enemyOnFile) {
+                    int esq=popLeastSignificantBit(enemyOnFile);
+                    int erank=esq/8;
+                    if (white ? erank>rank : erank<rank) passed=false;
+                }
+            }
+            if (passed) value += (white ? rank : 7-rank) * 9;
+        }
+        return value;
+    };
+    score += pawnStructure(pos.whitePawns, pos.blackPawns, true);
+    score -= pawnStructure(pos.blackPawns, pos.whitePawns, false);
 
-    // --- WHITE EVALUATION ---
-    while (wp) { int sq = popLeastSignificantBit(wp); score += PIECE_VALUES[PAWN]   + PAWN_PST[sq]; }
-    while (wn) { int sq = popLeastSignificantBit(wn); score += PIECE_VALUES[KNIGHT] + KNIGHT_PST[sq]; }
-    while (wb) { int sq = popLeastSignificantBit(wb); score += PIECE_VALUES[BISHOP] + BISHOP_PST[sq]; }
-    while (wr) { int sq = popLeastSignificantBit(wr); score += PIECE_VALUES[ROOK]   + ROOK_PST[sq]; }
-    while (wq) { int sq = popLeastSignificantBit(wq); score += PIECE_VALUES[QUEEN]  + QUEEN_PST[sq]; }
-    while (wk) { int sq = popLeastSignificantBit(wk); score += PIECE_VALUES[KING]   + KING_MIDDLE_PST[sq]; }
-
-    // --- BLACK EVALUATION ---
-    // Note: Black's squares must be flipped vertically (sq ^ 56) because tables are written from White's perspective
-    while (bp) { int sq = popLeastSignificantBit(bp); score -= (PIECE_VALUES[PAWN]   + PAWN_PST[sq ^ 56]); }
-    while (bn) { int sq = popLeastSignificantBit(bn); score -= (PIECE_VALUES[KNIGHT] + KNIGHT_PST[sq ^ 56]); }
-    while (bb) { int sq = popLeastSignificantBit(bb); score -= (PIECE_VALUES[BISHOP] + BISHOP_PST[sq ^ 56]); }
-    while (br) { int sq = popLeastSignificantBit(br); score -= (PIECE_VALUES[ROOK]   + ROOK_PST[sq ^ 56]); }
-    while (bq) { int sq = popLeastSignificantBit(bq); score -= (PIECE_VALUES[QUEEN]  + QUEEN_PST[sq ^ 56]); }
-    while (bk) { int sq = popLeastSignificantBit(bk); score -= (PIECE_VALUES[KING]   + KING_MIDDLE_PST[sq ^ 56]); }
-
+    // King safety: reward pawn cover and penalise enemy attacks in the king zone.
+    auto kingSafety = [&](Color side) {
+        Bitboard king = side==WHITE ? pos.whiteKing : pos.blackKing;
+        if (!king) return 0;
+        int ks=__builtin_ctzll(king), file=ks%8, rank=ks/8;
+        Color enemy=side==WHITE ? BLACK : WHITE;
+        Bitboard ownPawns=side==WHITE ? pos.whitePawns : pos.blackPawns;
+        Bitboard zone=kingAttacks(king) | king;
+        int safety=0, cover=0, attacks=0;
+        for (int df=-1; df<=1; ++df) {
+            int f=file+df;
+            if (f<0 || f>7) continue;
+            int r=rank+(side==WHITE ? 1 : -1);
+            if (r>=0 && r<8 && (ownPawns & (1ULL<<(r*8+f)))) ++cover;
+        }
+        safety += cover*12;
+        Bitboard z=zone;
+        while(z) {
+            int sq=popLeastSignificantBit(z);
+            if(isSquareAttacked(pos, static_cast<Square>(sq), enemy)) ++attacks;
+        }
+        safety -= attacks*10;
+        if ((side==WHITE && rank<=1) || (side==BLACK && rank>=6)) safety += 12;
+        return safety;
+    };
+    score += kingSafety(WHITE);
+    score -= kingSafety(BLACK);
     return score;
 }
 
@@ -1955,6 +2001,7 @@ struct SearchStats {
     uint64_t ttHits = 0;
     uint64_t ttCutoffs = 0;
     bool aborted = false;
+    vector<uint64_t> repetitionPath;
 };
 
 struct SearchResult {
@@ -2040,8 +2087,32 @@ int evaluateForSide(const Position& pos, Color side) {
 // MOVE ORDERING
 // ============================================
 
+bool isSearchRepetition(const SearchStats& stats, uint64_t key) {
+    int occurrences=0;
+    for (uint64_t prior : stats.repetitionPath) if (prior==key && ++occurrences>=3) return true;
+    return false;
+}
+
+
 // Assign a priority score to each move.
 // Higher scores are searched first.
+
+const int MAX_SEARCH_PLY = 128;
+Move killerMoves[MAX_SEARCH_PLY][2];
+bool killerValid[MAX_SEARCH_PLY][2] = {};
+int historyScores[2][64][64] = {};
+
+void clearMoveHeuristics() {
+    for (int p=0; p<MAX_SEARCH_PLY; ++p)
+        for (int k=0; k<2; ++k) killerValid[p][k]=false;
+    for (auto& side : historyScores)
+        for (auto& from : side)
+            fill(begin(from), end(from), 0);
+}
+
+bool isQuietMove(const Move& m) {
+    return m.capturedPiece == -1 && m.type != EN_PASSANT && m.promotionPiece == -1;
+}
 
 int scoreMove(const Move& move) {
 
@@ -2089,29 +2160,31 @@ bool sameMove(const Move& a, const Move& b) {
 // Sort moves from highest priority to lowest priority.
 
 void orderMoves(vector<Move>& moves,
-                const Move* preferredMove = nullptr) {
-
+                const Move* preferredMove = nullptr,
+                const SearchStats* stats = nullptr,
+                int ply = 0,
+                Color side = WHITE) {
     stable_sort(moves.begin(), moves.end(),
-        [preferredMove](const Move& a, const Move& b) {
-
-            bool aPreferred = preferredMove &&
-                              sameMove(a, *preferredMove);
-
-            bool bPreferred = preferredMove &&
-                              sameMove(b, *preferredMove);
-
-            // Previous iteration's best move gets highest priority.
-            if (aPreferred != bPreferred) {
-                return aPreferred;
-            }
-
-            // Otherwise, use normal move ordering.
-            return scoreMove(a) > scoreMove(b);
+        [preferredMove, stats, ply, side](const Move& a, const Move& b) {
+            auto value = [&](const Move& m) {
+                if (preferredMove && sameMove(m, *preferredMove)) return 100000000;
+                int tactical = scoreMove(m);
+                if (tactical) return tactical;
+                int quiet = 0;
+                if (ply < MAX_SEARCH_PLY) {
+                    if (killerValid[ply][0] && sameMove(m, killerMoves[ply][0])) quiet += 90000;
+                    else if (killerValid[ply][1] && sameMove(m, killerMoves[ply][1])) quiet += 80000;
+                }
+                quiet += historyScores[side][m.from][m.to];
+                return quiet;
+            };
+            return value(a) > value(b);
         });
 }
 
 
 const int MAX_QUIESCENCE_PLY = 16;
+const int HARD_QUIESCENCE_PLY = 32;
 
 int quiescence(Position& pos,
                Color side,
@@ -2127,6 +2200,7 @@ int quiescence(Position& pos,
     }
 
     stats.nodes++;
+    if (isSearchRepetition(stats, pos.zobristKey)) return 0;
 
     bool inCheck = isInCheck(pos, side);
 
@@ -2144,10 +2218,21 @@ int quiescence(Position& pos,
         return 0;
     }
 
-    // Apply the quiescence limit only when the side
-    // to move is NOT in check.
-    if (qply >= MAX_QUIESCENCE_PLY && !inCheck) {
+    // Normal qsearch cap applies outside check. At the hard cap, never
+    // stand-pat in check: examine each legal evasion once, then evaluate.
+    if (qply >= MAX_QUIESCENCE_PLY && !inCheck)
         return evaluateForSide(pos, side);
+    if (qply >= HARD_QUIESCENCE_PLY) {
+        if (!inCheck) return evaluateForSide(pos, side);
+        int best = -SEARCH_INFINITY;
+        Color enemy = side==WHITE ? BLACK : WHITE;
+        for (Move& evasion : moves) {
+            makeMove(pos, evasion, side);
+            int score = -evaluateForSide(pos, enemy);
+            undoMove(pos, evasion, side);
+            best = max(best, score);
+        }
+        return best;
     }
     int bestScore = -SEARCH_INFINITY;
 
@@ -2191,13 +2276,14 @@ int quiescence(Position& pos,
     }
 
     // Reuse your existing MVV-LVA and promotion ordering.
-    orderMoves(tacticalMoves);
+    orderMoves(tacticalMoves, nullptr, &stats, ply, side);
 
     Color nextSide = (side == WHITE) ? BLACK : WHITE;
 
     for (Move& move : tacticalMoves) {
 
         makeMove(pos, move, side);
+        stats.repetitionPath.push_back(pos.zobristKey);
 
         int score = -quiescence(
             pos,
@@ -2209,6 +2295,7 @@ int quiescence(Position& pos,
             qply + 1
         );
 
+        stats.repetitionPath.pop_back();
         undoMove(pos, move, side);
 
         if (stats.aborted) {
@@ -2255,6 +2342,7 @@ int negamax(Position& pos,
     }
 
     stats.nodes++;
+    if (isSearchRepetition(stats, pos.zobristKey)) return 0;
 
     const int alphaOriginal = alpha;
     const int betaOriginal = beta;
@@ -2333,8 +2421,7 @@ int negamax(Position& pos,
     // ========================================
 
     orderMoves(
-        moves,
-        hasTTMove ? &ttMove : nullptr
+        moves, hasTTMove ? &ttMove : nullptr, &stats, ply, side
     );
 
     Color nextSide =
@@ -2352,6 +2439,7 @@ int negamax(Position& pos,
     for (Move& move : moves) {
 
         makeMove(pos, move, side);
+        stats.repetitionPath.push_back(pos.zobristKey);
 
         int score = -negamax(
             pos,
@@ -2363,6 +2451,7 @@ int negamax(Position& pos,
             stats
         );
 
+        stats.repetitionPath.pop_back();
         undoMove(pos, move, side);
 
         if (stats.aborted) {
@@ -2378,8 +2467,19 @@ int negamax(Position& pos,
         if (score > alpha)
             alpha = score;
 
-        if (alpha >= beta)
+        if (alpha >= beta) {
+            if (isQuietMove(move) && ply < MAX_SEARCH_PLY) {
+                if (!killerValid[ply][0] || !sameMove(move, killerMoves[ply][0])) {
+                    killerMoves[ply][1] = killerMoves[ply][0];
+                    killerValid[ply][1] = killerValid[ply][0];
+                    killerMoves[ply][0] = move;
+                    killerValid[ply][0] = true;
+                }
+                int& h = historyScores[side][move.from][move.to];
+                h = min(100000, h + depth * depth);
+            }
             break;
+        }
     }
 
     // ========================================
@@ -2432,6 +2532,7 @@ SearchResult searchAtDepth(Position& pos,
 
     SearchResult result;
     SearchStats stats;
+    stats.repetitionPath.push_back(pos.zobristKey);
 
     stats.nodes++;
 
@@ -2450,7 +2551,7 @@ SearchResult searchAtDepth(Position& pos,
     }
 
     // Prioritise the previous iteration's best move.
-    orderMoves(moves, preferredMove);
+    orderMoves(moves, preferredMove, &stats, 0, side);
 
     Color nextSide = (side == WHITE) ? BLACK : WHITE;
 
@@ -2525,6 +2626,7 @@ SearchResult searchBestMove(Position& pos,
     // Start each independent root search with a clean table.
     // Entries remain available across all iterative-deepening depths.
     clearTranspositionTable();
+    clearMoveHeuristics();
 
     if (maxDepth < 1) {
         return finalResult;
