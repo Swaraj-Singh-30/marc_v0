@@ -8,8 +8,43 @@
 #include <random>
 #include <algorithm>
 #include <string>
+#include <atomic>
+#include <thread>
+#include <mutex>
+#include <chrono>
 
 using namespace std;
+
+// Shared only for search cancellation and serialized UCI output.
+atomic<bool> stopRequested{false};
+// Absolute steady-clock deadline in nanoseconds; 0 means no deadline.
+atomic<int64_t> searchDeadlineNs{0};
+mutex uciOutputMutex;
+
+bool searchShouldStop() {
+    if (stopRequested.load(memory_order_relaxed)) {
+        return true;
+    }
+
+    const int64_t deadline = searchDeadlineNs.load(memory_order_relaxed);
+    if (deadline != 0) {
+        const int64_t now = chrono::duration_cast<chrono::nanoseconds>(
+            chrono::steady_clock::now().time_since_epoch()
+        ).count();
+
+        if (now >= deadline) {
+            stopRequested.store(true, memory_order_relaxed);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void uciPrint(const string& message) {
+    lock_guard<mutex> lock(uciOutputMutex);
+    cout << message << endl;
+}
 
 using Bitboard = uint64_t;
 
@@ -1919,11 +1954,13 @@ struct SearchStats {
     uint64_t nodes = 0;
     uint64_t ttHits = 0;
     uint64_t ttCutoffs = 0;
+    bool aborted = false;
 };
 
 struct SearchResult {
     Move bestMove{};
     bool hasBestMove = false;
+    bool completed = true;
     int score = 0;
     uint64_t nodes = 0;
     uint64_t ttHits = 0;
@@ -2084,6 +2121,11 @@ int quiescence(Position& pos,
                SearchStats& stats,
                int qply = 0) {
 
+    if (searchShouldStop()) {
+        stats.aborted = true;
+        return 0;
+    }
+
     stats.nodes++;
 
     bool inCheck = isInCheck(pos, side);
@@ -2169,6 +2211,10 @@ int quiescence(Position& pos,
 
         undoMove(pos, move, side);
 
+        if (stats.aborted) {
+            return 0;
+        }
+
         if (score > bestScore) {
             bestScore = score;
         }
@@ -2195,6 +2241,11 @@ int negamax(Position& pos,
             int beta,
             int ply,
             SearchStats& stats) {
+
+    if (searchShouldStop()) {
+        stats.aborted = true;
+        return 0;
+    }
 
     // Quiescence handles depth-zero nodes.
     if (depth <= 0) {
@@ -2314,6 +2365,10 @@ int negamax(Position& pos,
 
         undoMove(pos, move, side);
 
+        if (stats.aborted) {
+            return 0;
+        }
+
         if (score > bestScore) {
             bestScore = score;
             bestMove = move;
@@ -2419,6 +2474,14 @@ SearchResult searchAtDepth(Position& pos,
 
         undoMove(pos, move, side);
 
+        if (stats.aborted) {
+            result.completed = false;
+            result.nodes = stats.nodes;
+            result.ttHits = stats.ttHits;
+            result.ttCutoffs = stats.ttCutoffs;
+            return result;
+        }
+
         if (!result.hasBestMove || score > bestScore) {
             bestScore = score;
             result.bestMove = move;
@@ -2450,6 +2513,14 @@ SearchResult searchBestMove(Position& pos,
                             bool uciOutput = false) {
 
     SearchResult finalResult;
+
+    // Keep a legal fallback in case stop arrives before depth 1 completes.
+    vector<Move> rootMoves = getLegalMoves(pos, side);
+    if (!rootMoves.empty()) {
+        finalResult.bestMove = rootMoves.front();
+        finalResult.hasBestMove = true;
+        finalResult.score = evaluateForSide(pos, side);
+    }
 
     // Start each independent root search with a clean table.
     // Entries remain available across all iterative-deepening depths.
@@ -2483,6 +2554,12 @@ SearchResult searchBestMove(Position& pos,
 
         totalNodes += iterationResult.nodes;
 
+        // Never publish a partially searched iteration. Its recursive nodes
+        // also avoid TT stores when cancellation propagates upward.
+        if (!iterationResult.completed) {
+            break;
+        }
+
         // Preserve the most recently completed iteration.
         finalResult = iterationResult;
         finalResult.nodes = totalNodes;
@@ -2507,11 +2584,12 @@ SearchResult searchBestMove(Position& pos,
     }
 
     if (uciOutput) {
-    cout << "info depth " << depth
-         << " score cp " << iterationResult.score
-         << " nodes " << totalNodes
-         << endl;
-}
+        ostringstream info;
+        info << "info depth " << depth
+             << " score cp " << iterationResult.score
+             << " nodes " << totalNodes;
+        uciPrint(info.str());
+    }
 
     }
 
@@ -2844,83 +2922,228 @@ bool handlePositionCommand(
 
     return true;
 }
+struct GoLimits {
+    int depth = 64;
+    long long moveTimeMs = -1;
+    long long whiteTimeMs = -1;
+    long long blackTimeMs = -1;
+    long long whiteIncrementMs = 0;
+    long long blackIncrementMs = 0;
+    long long movesToGo = 30;
+    bool hasMovesToGo = false;
+    bool valid = true;
+    string error;
+};
+
+bool parseNonNegativeInteger(const string& token, long long& value) {
+    try {
+        size_t consumed = 0;
+        long long parsed = stoll(token, &consumed);
+        if (consumed != token.size() || parsed < 0) return false;
+        value = parsed;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+GoLimits parseGoLimits(const string& line) {
+    GoLimits limits;
+    istringstream input(line);
+    string command, token;
+    input >> command;
+
+    while (input >> token) {
+        if (token == "depth" || token == "movetime" ||
+            token == "wtime" || token == "btime" ||
+            token == "winc" || token == "binc" ||
+            token == "movestogo") {
+            string valueToken;
+            long long value = 0;
+            if (!(input >> valueToken) ||
+                !parseNonNegativeInteger(valueToken, value)) {
+                limits.valid = false;
+                limits.error = "invalid or missing value for go " + token;
+                return limits;
+            }
+
+            if (token == "depth") {
+                if (value < 1 || value > 64) {
+                    limits.valid = false;
+                    limits.error = "depth must be between 1 and 64";
+                    return limits;
+                }
+                limits.depth = static_cast<int>(value);
+            } else if (token == "movetime") {
+                if (value == 0) {
+                    limits.valid = false;
+                    limits.error = "movetime must be greater than zero";
+                    return limits;
+                }
+                limits.moveTimeMs = value;
+            } else if (token == "wtime") {
+                limits.whiteTimeMs = value;
+            } else if (token == "btime") {
+                limits.blackTimeMs = value;
+            } else if (token == "winc") {
+                limits.whiteIncrementMs = value;
+            } else if (token == "binc") {
+                limits.blackIncrementMs = value;
+            } else if (token == "movestogo") {
+                if (value == 0) {
+                    limits.valid = false;
+                    limits.error = "movestogo must be greater than zero";
+                    return limits;
+                }
+                limits.movesToGo = value;
+                limits.hasMovesToGo = true;
+            }
+        } else if (token == "infinite") {
+            // Search to the maximum supported depth until stop is received.
+        } else {
+            limits.valid = false;
+            limits.error = "unsupported go parameter: " + token;
+            return limits;
+        }
+    }
+
+    return limits;
+}
+
+long long allocateClockTimeMs(const GoLimits& limits, Color side) {
+    const long long remaining = side == WHITE
+        ? limits.whiteTimeMs : limits.blackTimeMs;
+    const long long increment = side == WHITE
+        ? limits.whiteIncrementMs : limits.blackIncrementMs;
+
+    const long long moves = limits.hasMovesToGo ? limits.movesToGo : 30;
+    const long long reserve = min(50LL, max(1LL, remaining / 10));
+    const long long usable = max(1LL, remaining - reserve);
+
+    // Allocate roughly one moves-to-go share plus most of the increment.
+    const long long base = remaining / max(1LL, moves);
+    const long long incrementShare = (increment * 4) / 5;
+    const long long desired = max(1LL, base + incrementShare);
+    return min(desired, usable);
+}
+
+void setSearchDeadline(long long budgetMs) {
+    const int64_t now = chrono::duration_cast<chrono::nanoseconds>(
+        chrono::steady_clock::now().time_since_epoch()
+    ).count();
+    const int64_t duration = chrono::duration_cast<chrono::nanoseconds>(
+        chrono::milliseconds(budgetMs)
+    ).count();
+    searchDeadlineNs.store(now + duration, memory_order_relaxed);
+}
+
 void uciLoop() {
     Position pos = createStartingPosition();
     Color sideToMove = WHITE;
+
+    thread searchThread;
+
+    auto stopAndJoinSearch = [&]() {
+        if (searchThread.joinable()) {
+            stopRequested.store(true, memory_order_relaxed);
+            searchThread.join();
+            searchDeadlineNs.store(0, memory_order_relaxed);
+        }
+    };
 
     string line;
 
     while (getline(cin, line)) {
         istringstream input(line);
         string command;
-
         input >> command;
 
-        if (command.empty()) {
-            continue;
-        }
+        if (command.empty()) continue;
 
         if (command == "uci") {
-            cout << "id name MARC" << endl;
-            cout << "id author Swaraj Singh" << endl;
-            cout << "uciok" << endl;
+            uciPrint("id name MARC");
+            uciPrint("id author Swaraj Singh");
+            uciPrint("uciok");
         }
-
         else if (command == "isready") {
-            cout << "readyok" << endl;
+            uciPrint("readyok");
         }
-
         else if (command == "position") {
-            if (handlePositionCommand(
-                    line,
-                    pos,
-                    sideToMove)) {
-                cout << "info string position set successfully"
-                     << endl;
+            // The worker must finish before the shared game position changes.
+            stopAndJoinSearch();
+
+            if (handlePositionCommand(line, pos, sideToMove)) {
+                uciPrint("info string position set successfully");
             } else {
-                cout << "info string invalid position command"
-                     << endl;
+                uciPrint("info string invalid position command");
             }
         }
-
         else if (command == "ucinewgame") {
-    pos = createStartingPosition();
-    sideToMove = WHITE;
-    clearTranspositionTable();
-}
-
+            stopAndJoinSearch();
+            pos = createStartingPosition();
+            sideToMove = WHITE;
+            clearTranspositionTable();
+        }
         else if (command == "go") {
-    string option;
-    int depth = 0;
+            // A new search replaces any previous search.
+            stopAndJoinSearch();
 
-    input >> option;
+            GoLimits limits = parseGoLimits(line);
+            if (!limits.valid) {
+                uciPrint("info string " + limits.error);
+                continue;
+            }
 
-    if (option != "depth" || !(input >> depth) ||
-        depth < 1 || depth > 64) {
-        cout << "info string currently only go depth 1-64 is supported"
-             << endl;
-        continue;
-    }
+            long long timeBudgetMs = -1;
+            if (limits.moveTimeMs > 0) {
+                timeBudgetMs = limits.moveTimeMs;
+            } else if (limits.whiteTimeMs >= 0 || limits.blackTimeMs >= 0) {
+                const long long sideTime = sideToMove == WHITE
+                    ? limits.whiteTimeMs : limits.blackTimeMs;
+                if (sideTime < 0) {
+                    uciPrint("info string both wtime and btime are required");
+                    continue;
+                }
+                timeBudgetMs = allocateClockTimeMs(limits, sideToMove);
+            }
 
-    SearchResult result = searchBestMove(
-        pos,
-        sideToMove,
-        depth,
-        false,  // Disable human-readable output.
-        true    // Enable UCI info output.
-    );
+            // Search a private snapshot. The main thread never mutates it.
+            Position searchPosition = pos;
+            Color searchSide = sideToMove;
+            stopRequested.store(false, memory_order_relaxed);
+            searchDeadlineNs.store(0, memory_order_relaxed);
+            if (timeBudgetMs > 0) {
+                setSearchDeadline(timeBudgetMs);
+            }
 
-    if (result.hasBestMove) {
-        cout << "bestmove " << moveToString(result.bestMove) << endl;
-    } else {
-        cout << "bestmove 0000" << endl;
-    }
-}
+            const int depth = limits.depth;
+            searchThread = thread([searchPosition, searchSide, depth]() mutable {
+                SearchResult result = searchBestMove(
+                    searchPosition,
+                    searchSide,
+                    depth,
+                    false,  // Disable human-readable output.
+                    true    // Enable UCI info output.
+                );
 
+                if (result.hasBestMove) {
+                    uciPrint("bestmove " + moveToString(result.bestMove));
+                } else {
+                    uciPrint("bestmove 0000");
+                }
+            });
+        }
+        else if (command == "stop") {
+            stopAndJoinSearch();
+        }
         else if (command == "quit") {
+            stopAndJoinSearch();
             break;
         }
     }
+
+    // Also stop cleanly if stdin closes (EOF).
+    stopAndJoinSearch();
 }
 
 int main(int argc, char* argv[]) {
