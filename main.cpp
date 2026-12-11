@@ -1985,6 +1985,59 @@ int evaluate(const Position& pos) {
     };
     score += kingSafety(WHITE);
     score -= kingSafety(BLACK);
+
+    // Development, center control and rook-file activity. These terms are
+    // deliberately modest so they guide opening play without overriding tactics.
+    auto positionalExtras = [&](Color side) {
+        Bitboard ownPawns = side==WHITE ? pos.whitePawns : pos.blackPawns;
+        Bitboard enemyPawns = side==WHITE ? pos.blackPawns : pos.whitePawns;
+        Bitboard knights = side==WHITE ? pos.whiteKnights : pos.blackKnights;
+        Bitboard bishops = side==WHITE ? pos.whiteBishops : pos.blackBishops;
+        Bitboard rooks = side==WHITE ? pos.whiteRooks : pos.blackRooks;
+        Bitboard queens = side==WHITE ? pos.whiteQueens : pos.blackQueens;
+        int value = 0;
+
+        // Bishop pair and minor-piece development in the opening.
+        if (__builtin_popcountll(bishops) >= 2) value += 28;
+        int phasePieces = __builtin_popcountll(pos.whiteQueens | pos.blackQueens) * 4
+                        + __builtin_popcountll(pos.whiteRooks | pos.blackRooks) * 2
+                        + __builtin_popcountll(pos.whiteBishops | pos.blackBishops)
+                        + __builtin_popcountll(pos.whiteKnights | pos.blackKnights);
+        if (phasePieces >= 10) {
+            Bitboard homeKnights = side==WHITE
+                ? ((1ULL<<B1) | (1ULL<<G1)) : ((1ULL<<B8) | (1ULL<<G8));
+            Bitboard homeBishops = side==WHITE
+                ? ((1ULL<<C1) | (1ULL<<F1)) : ((1ULL<<C8) | (1ULL<<F8));
+            value -= 10 * __builtin_popcountll(knights & homeKnights);
+            value -= 8 * __builtin_popcountll(bishops & homeBishops);
+            if (queens) {
+                int qsq = __builtin_ctzll(queens);
+                int homeRank = side==WHITE ? 0 : 7;
+                if (qsq/8 != homeRank) value -= 8;
+            }
+        }
+
+        // Central pawn presence and attacks on the four central squares.
+        const Bitboard center = (1ULL<<D4) | (1ULL<<E4) | (1ULL<<D5) | (1ULL<<E5);
+        value += 8 * __builtin_popcountll(ownPawns & center);
+        Bitboard minorAttacks = 0;
+        Bitboard nscan = knights;
+        while (nscan) minorAttacks |= knightAttacks(1ULL << popLeastSignificantBit(nscan));
+        Bitboard bscan = bishops;
+        while (bscan) minorAttacks |= bishopAttacks(static_cast<Square>(popLeastSignificantBit(bscan)), pos.occupied);
+        value += 2 * __builtin_popcountll(minorAttacks & center);
+
+        // Rooks on open and semi-open files.
+        Bitboard rscan = rooks;
+        while (rscan) {
+            int sq = popLeastSignificantBit(rscan), file = sq % 8;
+            Bitboard fileMask = 0x0101010101010101ULL << file;
+            if (!(ownPawns & fileMask)) value += (enemyPawns & fileMask) ? 10 : 18;
+        }
+        return value;
+    };
+    score += positionalExtras(WHITE);
+    score -= positionalExtras(BLACK);
     return score;
 }
 
@@ -2002,6 +2055,7 @@ struct SearchStats {
     uint64_t ttCutoffs = 0;
     bool aborted = false;
     vector<uint64_t> repetitionPath;
+    uint64_t repetitionDraws = 0;
 };
 
 struct SearchResult {
@@ -2088,8 +2142,10 @@ int evaluateForSide(const Position& pos, Color side) {
 // ============================================
 
 bool isSearchRepetition(const SearchStats& stats, uint64_t key) {
-    int occurrences=0;
-    for (uint64_t prior : stats.repetitionPath) if (prior==key && ++occurrences>=3) return true;
+    int occurrences = 0;
+    for (uint64_t prior : stats.repetitionPath) {
+        if (prior == key && ++occurrences >= 3) return true;
+    }
     return false;
 }
 
@@ -2165,7 +2221,7 @@ void orderMoves(vector<Move>& moves,
                 int ply = 0,
                 Color side = WHITE) {
     stable_sort(moves.begin(), moves.end(),
-        [preferredMove, stats, ply, side](const Move& a, const Move& b) {
+        [preferredMove, ply, side](const Move& a, const Move& b) {
             auto value = [&](const Move& m) {
                 if (preferredMove && sameMove(m, *preferredMove)) return 100000000;
                 int tactical = scoreMove(m);
@@ -2200,7 +2256,7 @@ int quiescence(Position& pos,
     }
 
     stats.nodes++;
-    if (isSearchRepetition(stats, pos.zobristKey)) return 0;
+    if (isSearchRepetition(stats, pos.zobristKey)) { ++stats.repetitionDraws; return 0; }
 
     bool inCheck = isInCheck(pos, side);
 
@@ -2342,7 +2398,7 @@ int negamax(Position& pos,
     }
 
     stats.nodes++;
-    if (isSearchRepetition(stats, pos.zobristKey)) return 0;
+    if (isSearchRepetition(stats, pos.zobristKey)) { ++stats.repetitionDraws; return 0; }
 
     const int alphaOriginal = alpha;
     const int betaOriginal = beta;
@@ -2372,7 +2428,16 @@ int negamax(Position& pos,
 
         // Halfmove clock must match because the
         // fifty-move rule affects the search score.
-        if (entry.halfmoveClock == pos.halfmoveClock &&
+        bool pathHasCycle = false;
+        for (size_t i = 0; i < stats.repetitionPath.size() && !pathHasCycle; ++i) {
+            for (size_t j = i + 1; j < stats.repetitionPath.size(); ++j) {
+                if (stats.repetitionPath[i] == stats.repetitionPath[j]) {
+                    pathHasCycle = true;
+                    break;
+                }
+            }
+        }
+        if (!pathHasCycle && entry.halfmoveClock == pos.halfmoveClock &&
             entry.depth >= depth) {
 
             int ttScore = scoreFromTT(
@@ -2431,28 +2496,47 @@ int negamax(Position& pos,
 
     Move bestMove{};
     bool hasBestMove = false;
+    const uint64_t repetitionDrawsAtEntry = stats.repetitionDraws;
 
     // ========================================
     // 4. NEGAMAX + ALPHA-BETA
     // ========================================
 
+    int moveIndex = 0;
+    const bool parentInCheck = isInCheck(pos, side);
     for (Move& move : moves) {
-
         makeMove(pos, move, side);
         stats.repetitionPath.push_back(pos.zobristKey);
 
-        int score = -negamax(
-            pos,
-            nextSide,
-            depth - 1,
-            -beta,
-            -alpha,
-            ply + 1,
-            stats
-        );
+        const bool givesCheck = isInCheck(pos, nextSide);
+        const bool quiet = isQuietMove(move);
+        int childDepth = depth - 1 + (givesCheck ? 1 : 0);
+        int score;
+
+        if (moveIndex == 0) {
+            score = -negamax(pos, nextSide, childDepth,
+                             -beta, -alpha, ply + 1, stats);
+        } else {
+            int reduction = 0;
+            if (depth >= 3 && moveIndex >= 3 && quiet &&
+                !parentInCheck && !givesCheck) {
+                reduction = (moveIndex >= 8 && depth >= 5) ? 2 : 1;
+            }
+            score = -negamax(pos, nextSide, max(0, childDepth - reduction),
+                             -alpha - 1, -alpha, ply + 1, stats);
+            if (!stats.aborted && score > alpha && reduction > 0) {
+                score = -negamax(pos, nextSide, childDepth,
+                                 -alpha - 1, -alpha, ply + 1, stats);
+            }
+            if (!stats.aborted && score > alpha && score < beta) {
+                score = -negamax(pos, nextSide, childDepth,
+                                 -beta, -alpha, ply + 1, stats);
+            }
+        }
 
         stats.repetitionPath.pop_back();
         undoMove(pos, move, side);
+        ++moveIndex;
 
         if (stats.aborted) {
             return 0;
@@ -2485,6 +2569,10 @@ int negamax(Position& pos,
     // ========================================
     // 5. STORE RESULT IN TRANSPOSITION TABLE
     // ========================================
+
+    // Repetition draws depend on the path, not just this board. Avoid
+    // caching a node whose subtree encountered a path-dependent repetition.
+    if (stats.repetitionDraws > repetitionDrawsAtEntry) return bestScore;
 
     TTFlag flag;
 
@@ -2528,11 +2616,16 @@ string moveToString(const Move& move);
 SearchResult searchAtDepth(Position& pos,
                            Color side,
                            int depth,
-                           const Move* preferredMove = nullptr) {
+                           const Move* preferredMove = nullptr,
+                           const vector<uint64_t>* gameHistory = nullptr,
+                           int windowAlpha = -SEARCH_INFINITY,
+                           int windowBeta = SEARCH_INFINITY) {
 
     SearchResult result;
     SearchStats stats;
-    stats.repetitionPath.push_back(pos.zobristKey);
+    if (gameHistory && !gameHistory->empty()) stats.repetitionPath = *gameHistory;
+    if (stats.repetitionPath.empty() || stats.repetitionPath.back() != pos.zobristKey)
+        stats.repetitionPath.push_back(pos.zobristKey);
 
     stats.nodes++;
 
@@ -2555,25 +2648,30 @@ SearchResult searchAtDepth(Position& pos,
 
     Color nextSide = (side == WHITE) ? BLACK : WHITE;
 
-    int alpha = -SEARCH_INFINITY;
-    int beta = SEARCH_INFINITY;
+    int alpha = windowAlpha;
+    int beta = windowBeta;
     int bestScore = -SEARCH_INFINITY;
 
+    int rootMoveIndex = 0;
     for (Move& move : moves) {
-
         makeMove(pos, move, side);
+        stats.repetitionPath.push_back(pos.zobristKey);
 
-        int score = -negamax(
-            pos,
-            nextSide,
-            depth - 1,
-            -beta,
-            -alpha,
-            1,
-            stats
-        );
+        int score;
+        if (rootMoveIndex == 0) {
+            score = -negamax(pos, nextSide, depth - 1,
+                             -beta, -alpha, 1, stats);
+        } else {
+            score = -negamax(pos, nextSide, depth - 1,
+                             -alpha - 1, -alpha, 1, stats);
+            if (!stats.aborted && score > alpha && score < beta)
+                score = -negamax(pos, nextSide, depth - 1,
+                                 -beta, -alpha, 1, stats);
+        }
 
+        stats.repetitionPath.pop_back();
         undoMove(pos, move, side);
+        ++rootMoveIndex;
 
         if (stats.aborted) {
             result.completed = false;
@@ -2611,7 +2709,8 @@ SearchResult searchBestMove(Position& pos,
                             Color side,
                             int maxDepth,
                             bool verbose = true,
-                            bool uciOutput = false) {
+                            bool uciOutput = false,
+                            const vector<uint64_t>* gameHistory = nullptr) {
 
     SearchResult finalResult;
 
@@ -2647,14 +2746,24 @@ SearchResult searchBestMove(Position& pos,
         const Move* preferredMove =
             hasPreviousBestMove ? &previousBestMove : nullptr;
 
-        SearchResult iterationResult = searchAtDepth(
-            pos,
-            side,
-            depth,
-            preferredMove
-        );
+        int aspiration = 35;
+        int windowAlpha = (depth >= 4 && finalResult.hasBestMove)
+            ? max(-SEARCH_INFINITY, finalResult.score - aspiration)
+            : -SEARCH_INFINITY;
+        int windowBeta = (depth >= 4 && finalResult.hasBestMove)
+            ? min(SEARCH_INFINITY, finalResult.score + aspiration)
+            : SEARCH_INFINITY;
 
+        SearchResult iterationResult = searchAtDepth(
+            pos, side, depth, preferredMove, gameHistory,
+            windowAlpha, windowBeta);
         totalNodes += iterationResult.nodes;
+        if (iterationResult.completed &&
+            (iterationResult.score <= windowAlpha || iterationResult.score >= windowBeta)) {
+            iterationResult = searchAtDepth(pos, side, depth, preferredMove,
+                                            gameHistory, -SEARCH_INFINITY, SEARCH_INFINITY);
+            totalNodes += iterationResult.nodes;
+        }
 
         // Never publish a partially searched iteration. Its recursive nodes
         // also avoid TT stores when cancellation propagates upward.
@@ -2795,7 +2904,7 @@ int runTests() {
 
         testZobrist(pos, sideToMove);
 
-        for (int depth = 1; depth <= test.expected.size(); depth++) {
+        for (size_t depth = 1; depth <= test.expected.size(); depth++) {
 
             long long actual = perft(depth, pos, sideToMove);
             long long expected = test.expected[depth - 1];
@@ -2813,6 +2922,26 @@ int runTests() {
             else
                 totalFailed++;
         }
+    }
+
+    // Repetition detector regression: two occurrences are not enough;
+    // the third occurrence is a claimable threefold repetition.
+    {
+        SearchStats repetitionStats;
+        repetitionStats.repetitionPath = {0x1234ULL, 0x5678ULL, 0x1234ULL};
+        bool twoOccurrencesNotDraw = !isSearchRepetition(repetitionStats, 0x1234ULL);
+        repetitionStats.repetitionPath.push_back(0x1234ULL);
+        bool thirdOccurrenceDraw = isSearchRepetition(repetitionStats, 0x1234ULL);
+        bool passed = twoOccurrencesNotDraw && thirdOccurrenceDraw;
+        cout << "REPETITION REGRESSION: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (passed) ++totalPassed; else ++totalFailed;
+    }
+
+    {
+        Position symmetric = createStartingPosition();
+        bool passed = evaluate(symmetric) == 0;
+        cout << "EVALUATION SYMMETRY: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (passed) ++totalPassed; else ++totalFailed;
     }
 
     cout << "\n========================================\n";
@@ -2949,7 +3078,8 @@ bool parseUCIMove(
 bool handlePositionCommand(
     const string& line,
     Position& pos,
-    Color& sideToMove
+    Color& sideToMove,
+    vector<uint64_t>& gameHistory
 ) {
     istringstream input(line);
 
@@ -2958,6 +3088,7 @@ bool handlePositionCommand(
 
     Position newPos{};
     Color newSide;
+    vector<uint64_t> newHistory;
 
     // ----------------------------------------
     // position startpos
@@ -2991,6 +3122,9 @@ bool handlePositionCommand(
         return false;
     }
 
+    // Preserve every position in the actual game history for threefold detection.
+    newHistory.push_back(newPos.zobristKey);
+
     // Optional move list.
     string nextToken;
 
@@ -3013,14 +3147,15 @@ bool handlePositionCommand(
             }
 
             makeMove(newPos, move, newSide);
-
             newSide = (newSide == WHITE) ? BLACK : WHITE;
+            newHistory.push_back(newPos.zobristKey);
         }
     }
 
     // Commit only after the entire command is valid.
     pos = newPos;
     sideToMove = newSide;
+    gameHistory = std::move(newHistory);
 
     return true;
 }
@@ -3142,6 +3277,7 @@ void setSearchDeadline(long long budgetMs) {
 void uciLoop() {
     Position pos = createStartingPosition();
     Color sideToMove = WHITE;
+    vector<uint64_t> gameHistory{pos.zobristKey};
 
     thread searchThread;
 
@@ -3174,7 +3310,7 @@ void uciLoop() {
             // The worker must finish before the shared game position changes.
             stopAndJoinSearch();
 
-            if (handlePositionCommand(line, pos, sideToMove)) {
+            if (handlePositionCommand(line, pos, sideToMove, gameHistory)) {
                 uciPrint("info string position set successfully");
             } else {
                 uciPrint("info string invalid position command");
@@ -3184,6 +3320,7 @@ void uciLoop() {
             stopAndJoinSearch();
             pos = createStartingPosition();
             sideToMove = WHITE;
+            gameHistory = {pos.zobristKey};
             clearTranspositionTable();
         }
         else if (command == "go") {
@@ -3219,7 +3356,8 @@ void uciLoop() {
             }
 
             const int depth = limits.depth;
-            searchThread = thread([searchPosition, searchSide, depth]() mutable {
+            const vector<uint64_t> searchHistory = gameHistory;
+            searchThread = thread([searchPosition, searchSide, depth, searchHistory]() mutable {
                 SearchResult result = searchBestMove(
                     searchPosition,
                     searchSide,

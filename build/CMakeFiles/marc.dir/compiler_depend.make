@@ -865,7 +865,6 @@ CMakeFiles/marc.dir/main.cpp.o: /Users/swarajsingh/Projects/marc_v0/main.cpp \
   /Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_nullptr_t.h \
   /Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_offsetof.h \
   /Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_ptrdiff_t.h \
-  /Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_rsize_t.h \
   /Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_size_t.h \
   /Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_wchar_t.h \
   /Library/Developer/CommandLineTools/usr/lib/clang/21/include/limits.h \
@@ -880,8 +879,6 @@ CMakeFiles/marc.dir/main.cpp.o: /Users/swarajsingh/Projects/marc_v0/main.cpp \
 /Library/Developer/CommandLineTools/usr/lib/clang/21/include/stddef.h:
 
 /Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_wchar_t.h:
-
-/Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_rsize_t.h:
 
 /Library/Developer/CommandLineTools/usr/lib/clang/21/include/__stddef_ptrdiff_t.h:
 

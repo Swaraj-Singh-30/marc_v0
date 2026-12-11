@@ -131,7 +131,7 @@ CMAKE_PROJECT_DESCRIPTION:STATIC=
 CMAKE_PROJECT_HOMEPAGE_URL:STATIC=
 
 //Value Computed by CMake
-CMAKE_PROJECT_NAME:STATIC=marc
+CMAKE_PROJECT_NAME:STATIC=MARC
 
 //Value Computed by CMake
 CMAKE_PROJECT_SPDX_LICENSE:STATIC=
@@ -200,6 +200,15 @@ CMAKE_TAPI:FILEPATH=/Library/Developer/CommandLineTools/usr/bin/tapi
 // during the make.  This is useful for debugging only. With Visual
 // Studio IDE projects all commands are done without /nologo.
 CMAKE_VERBOSE_MAKEFILE:BOOL=FALSE
+
+//Value Computed by CMake
+MARC_BINARY_DIR:STATIC=/Users/swarajsingh/Projects/marc_v0/build
+
+//Value Computed by CMake
+MARC_IS_TOP_LEVEL:STATIC=ON
+
+//Value Computed by CMake
+MARC_SOURCE_DIR:STATIC=/Users/swarajsingh/Projects/marc_v0
 
 //Value Computed by CMake
 marc_BINARY_DIR:STATIC=/Users/swarajsingh/Projects/marc_v0/build
