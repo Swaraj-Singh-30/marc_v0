@@ -257,13 +257,5 @@ The focus is on improving the engine through reproducible testing and analysis r
 ---
 
 ## Why I Built This
-
 I wanted to understand what actually happens inside a chess engine.
-
-Not just how to make it choose a move, but how board representations, bitwise operations, hashing, search algorithms and evaluation functions work together to make decisions.
-
 Building MARC has been an exercise in implementing these concepts, debugging edge cases, validating correctness and learning how seemingly small improvements can affect the behaviour of an entire search engine.
-
-**Built with C++17.**
-
-[View Source Code on GitHub](https://github.com/Swaraj-Singh-30/marc_v0)
