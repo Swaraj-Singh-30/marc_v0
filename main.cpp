@@ -12,6 +12,8 @@
 #include <thread>
 #include <mutex>
 #include <chrono>
+#include <iomanip>
+#include <cmath>
 
 using namespace std;
 
@@ -1980,6 +1982,23 @@ int evaluate(const Position& pos) {
             if(isSquareAttacked(pos, static_cast<Square>(sq), enemy)) ++attacks;
         }
         safety -= attacks*10;
+        // Penalise open files adjacent to the king and enemy heavy-piece pressure.
+        Bitboard enemyRooks = enemy==WHITE ? pos.whiteRooks : pos.blackRooks;
+        Bitboard enemyQueens = enemy==WHITE ? pos.whiteQueens : pos.blackQueens;
+        Bitboard enemyBishops = enemy==WHITE ? pos.whiteBishops : pos.blackBishops;
+        Bitboard enemyKnights = enemy==WHITE ? pos.whiteKnights : pos.blackKnights;
+        for (int df=-1; df<=1; ++df) {
+            int f=file+df; if (f<0 || f>7) continue;
+            Bitboard fm=0x0101010101010101ULL << f;
+            bool ownPawn=(ownPawns & fm)!=0;
+            Bitboard enemyPawns=enemy==WHITE ? pos.whitePawns : pos.blackPawns;
+            bool enemyPawn=(enemyPawns & fm)!=0;
+            if (!ownPawn) safety -= enemyPawn ? 7 : 15;
+            if ((enemyRooks | enemyQueens) & fm) safety -= 9;
+        }
+        int enemyHeavy=__builtin_popcountll(enemyQueens)*2 + __builtin_popcountll(enemyRooks);
+        int nearby=__builtin_popcountll((enemyKnights | enemyBishops) & (zone | kingAttacks(zone)));
+        safety -= min(30, enemyHeavy * nearby * 3);
         if ((side==WHITE && rank<=1) || (side==BLACK && rank>=6)) safety += 12;
         return safety;
     };
@@ -2052,10 +2071,13 @@ const int MATE_SCORE = 30000;
 struct SearchStats {
     uint64_t nodes = 0;
     uint64_t ttHits = 0;
+    uint64_t ttProbes = 0;
     uint64_t ttCutoffs = 0;
     bool aborted = false;
     vector<uint64_t> repetitionPath;
     uint64_t repetitionDraws = 0;
+    uint64_t nullMoveCutoffs = 0;
+    uint64_t seePruned = 0;
 };
 
 struct SearchResult {
@@ -2065,7 +2087,14 @@ struct SearchResult {
     int score = 0;
     uint64_t nodes = 0;
     uint64_t ttHits = 0;
+    uint64_t ttProbes = 0;
     uint64_t ttCutoffs = 0;
+    uint64_t nullMoveCutoffs = 0;
+    double elapsedMs = 0.0;
+    double nodesPerSecond = 0.0;
+    double timePerNodeUs = 0.0;
+    double ttHitRate = 0.0;
+    double effectiveBranchingFactor = 0.0;
 };
 
 // ============================================
@@ -2170,6 +2199,45 @@ bool isQuietMove(const Move& m) {
     return m.capturedPiece == -1 && m.type != EN_PASSANT && m.promotionPiece == -1;
 }
 
+// Static Exchange Evaluation. It follows the legal least-valuable-attacker
+// sequence on one target square. A copied Position keeps this side-effect free.
+int pieceValueSafe(int piece) {
+    return (piece >= PAWN && piece <= KING) ? PIECE_VALUES[piece] : 0;
+}
+
+int seeContinuation(Position& pos, Color side, Square target, int depth) {
+    if (depth >= 16) return 0;
+    vector<Move> legal = getLegalMoves(pos, side);
+    Move* least = nullptr;
+    int leastValue = 100000;
+    for (Move& m : legal) {
+        if (m.to != target || (m.capturedPiece == -1 && m.type != EN_PASSANT)) continue;
+        int v = pieceValueSafe(m.piece);
+        if (v < leastValue) { leastValue = v; least = &m; }
+    }
+    if (!least) return 0;
+    Move capture = *least;
+    int captured = pieceValueSafe(capture.capturedPiece);
+    int promotionGain = capture.promotionPiece == -1 ? 0 :
+        pieceValueSafe(capture.promotionPiece) - PIECE_VALUES[PAWN];
+    makeMove(pos, capture, side);
+    int reply = seeContinuation(pos, side == WHITE ? BLACK : WHITE, target, depth + 1);
+    undoMove(pos, capture, side);
+    return max(0, captured + promotionGain - reply);
+}
+
+int staticExchangeEvaluation(const Position& pos, const Move& move, Color side) {
+    if (move.capturedPiece == -1 && move.type != EN_PASSANT && move.promotionPiece == -1) return 0;
+    Position copy = pos;
+    Move first = move;
+    int immediate = pieceValueSafe(move.capturedPiece);
+    if (move.type == EN_PASSANT) immediate = PIECE_VALUES[PAWN];
+    if (move.promotionPiece != -1) immediate += pieceValueSafe(move.promotionPiece) - PIECE_VALUES[PAWN];
+    makeMove(copy, first, side);
+    int reply = seeContinuation(copy, side == WHITE ? BLACK : WHITE, move.to, 0);
+    return immediate - reply;
+}
+
 int scoreMove(const Move& move) {
 
     int score = 0;
@@ -2214,28 +2282,38 @@ bool sameMove(const Move& a, const Move& b) {
 
 
 // Sort moves from highest priority to lowest priority.
+thread_local const Position* orderingPosition = nullptr;
 
 void orderMoves(vector<Move>& moves,
                 const Move* preferredMove = nullptr,
                 const SearchStats* stats = nullptr,
                 int ply = 0,
                 Color side = WHITE) {
-    stable_sort(moves.begin(), moves.end(),
-        [preferredMove, ply, side](const Move& a, const Move& b) {
-            auto value = [&](const Move& m) {
-                if (preferredMove && sameMove(m, *preferredMove)) return 100000000;
-                int tactical = scoreMove(m);
-                if (tactical) return tactical;
-                int quiet = 0;
-                if (ply < MAX_SEARCH_PLY) {
-                    if (killerValid[ply][0] && sameMove(m, killerMoves[ply][0])) quiet += 90000;
-                    else if (killerValid[ply][1] && sameMove(m, killerMoves[ply][1])) quiet += 80000;
-                }
-                quiet += historyScores[side][m.from][m.to];
-                return quiet;
-            };
-            return value(a) > value(b);
-        });
+    (void)stats;
+    // Compute expensive SEE scores once per move, not inside the sort comparator.
+    vector<pair<Move, int>> scored;
+    scored.reserve(moves.size());
+    for (const Move& m : moves) {
+        int value = 0;
+        if (preferredMove && sameMove(m, *preferredMove)) {
+            value = 100000000;
+        } else if (m.capturedPiece != -1 || m.type == EN_PASSANT) {
+            int see = orderingPosition
+                ? staticExchangeEvaluation(*orderingPosition, m, side) : 0;
+            value = (see >= 0 ? 120000 : 30000) + see * 8 + scoreMove(m) / 100;
+        } else {
+            value = scoreMove(m);
+            if (ply < MAX_SEARCH_PLY) {
+                if (killerValid[ply][0] && sameMove(m, killerMoves[ply][0])) value += 90000;
+                else if (killerValid[ply][1] && sameMove(m, killerMoves[ply][1])) value += 80000;
+            }
+            value += historyScores[side][m.from][m.to];
+        }
+        scored.emplace_back(m, value);
+    }
+    stable_sort(scored.begin(), scored.end(),
+        [](const auto& a, const auto& b) { return a.second > b.second; });
+    for (size_t i = 0; i < moves.size(); ++i) moves[i] = scored[i].first;
 }
 
 
@@ -2332,6 +2410,7 @@ int quiescence(Position& pos,
     }
 
     // Reuse your existing MVV-LVA and promotion ordering.
+    orderingPosition = &pos;
     orderMoves(tacticalMoves, nullptr, &stats, ply, side);
 
     Color nextSide = (side == WHITE) ? BLACK : WHITE;
@@ -2383,11 +2462,19 @@ int negamax(Position& pos,
             int alpha,
             int beta,
             int ply,
-            SearchStats& stats) {
+            SearchStats& stats,
+            bool allowNullMove = true,
+            int checkExtensionsLeft = 2) {
 
     if (searchShouldStop()) {
         stats.aborted = true;
         return 0;
+    }
+
+    // Bound the main search even through long checking sequences. Check
+    // extensions are useful, but must never allow unbounded recursion.
+    if (ply >= MAX_SEARCH_PLY - 2) {
+        return quiescence(pos, side, alpha, beta, ply, stats);
     }
 
     // Quiescence handles depth-zero nodes.
@@ -2415,6 +2502,7 @@ int negamax(Position& pos,
     Move ttMove{};
     bool hasTTMove = false;
 
+    ++stats.ttProbes;
     if (entry.depth >= 0 && entry.key == key) {
 
         stats.ttHits++;
@@ -2463,6 +2551,47 @@ int negamax(Position& pos,
         }
     }
 
+    // Null-move pruning: only in non-check positions with sufficient material.
+    // Disable near the horizon and in pawn-only/minor-only endings to reduce zugzwang risk.
+    if (allowNullMove && depth >= 3 && ply > 0 &&
+        !isInCheck(pos, side) && beta < MATE_SCORE - 1000 &&
+        beta > -MATE_SCORE + 1000) {
+        Bitboard ownNonPawns = side == WHITE
+            ? (pos.whiteKnights | pos.whiteBishops | pos.whiteRooks | pos.whiteQueens)
+            : (pos.blackKnights | pos.blackBishops | pos.blackRooks | pos.blackQueens);
+        Bitboard ownMajors = side == WHITE ? (pos.whiteRooks | pos.whiteQueens)
+                                           : (pos.blackRooks | pos.blackQueens);
+        // Conservative zugzwang guard: require a rook or queen. Minor-piece
+
+        if (ownNonPawns && ownMajors) {
+            Position nullPos = pos;
+            nullPos.epSquare = SQ_NONE;
+            ++nullPos.halfmoveClock;
+            if (side == BLACK) ++nullPos.fullmoveNumber;
+            nullPos.zobristKey = computeZobristHash(nullPos, side == WHITE ? BLACK : WHITE);
+            const int reduction = 2 + depth / 6;
+            int nullScore = -negamax(nullPos, side == WHITE ? BLACK : WHITE,
+                                     depth - 1 - reduction, -beta, -beta + 1,
+                                     ply + 1, stats, false, checkExtensionsLeft);
+            if (stats.aborted) return 0;
+            if (nullScore >= beta) {
+                // null move. This reduces false cutoffs in zugzwang-prone lines.
+                bool verified = true;
+                if (depth >= 6) {
+                    int verify = negamax(pos, side, depth - 1 - reduction,
+                                          beta - 1, beta, ply, stats,
+                                          false, checkExtensionsLeft);
+                    if (stats.aborted) return 0;
+                    verified = verify >= beta;
+                }
+                if (verified) {
+                    ++stats.nullMoveCutoffs;
+                    return nullScore;
+                }
+            }
+        }
+    }
+
     // ========================================
     // 2. GENERATE LEGAL MOVES
     // ========================================
@@ -2485,6 +2614,7 @@ int negamax(Position& pos,
     // 3. MOVE ORDERING
     // ========================================
 
+    orderingPosition = &pos;
     orderMoves(
         moves, hasTTMove ? &ttMove : nullptr, &stats, ply, side
     );
@@ -2510,12 +2640,14 @@ int negamax(Position& pos,
 
         const bool givesCheck = isInCheck(pos, nextSide);
         const bool quiet = isQuietMove(move);
-        int childDepth = depth - 1 + (givesCheck ? 1 : 0);
+        const bool extendCheck = givesCheck && checkExtensionsLeft > 0;
+        int childDepth = depth - 1 + (extendCheck ? 1 : 0);
+        const int childExtensionsLeft = checkExtensionsLeft - (extendCheck ? 1 : 0);
         int score;
 
         if (moveIndex == 0) {
             score = -negamax(pos, nextSide, childDepth,
-                             -beta, -alpha, ply + 1, stats);
+                             -beta, -alpha, ply + 1, stats, true, childExtensionsLeft);
         } else {
             int reduction = 0;
             if (depth >= 3 && moveIndex >= 3 && quiet &&
@@ -2523,14 +2655,14 @@ int negamax(Position& pos,
                 reduction = (moveIndex >= 8 && depth >= 5) ? 2 : 1;
             }
             score = -negamax(pos, nextSide, max(0, childDepth - reduction),
-                             -alpha - 1, -alpha, ply + 1, stats);
+                             -alpha - 1, -alpha, ply + 1, stats, true, childExtensionsLeft);
             if (!stats.aborted && score > alpha && reduction > 0) {
                 score = -negamax(pos, nextSide, childDepth,
-                                 -alpha - 1, -alpha, ply + 1, stats);
+                                 -alpha - 1, -alpha, ply + 1, stats, true, childExtensionsLeft);
             }
             if (!stats.aborted && score > alpha && score < beta) {
                 score = -negamax(pos, nextSide, childDepth,
-                                 -beta, -alpha, ply + 1, stats);
+                                 -beta, -alpha, ply + 1, stats, true, childExtensionsLeft);
             }
         }
 
@@ -2644,6 +2776,7 @@ SearchResult searchAtDepth(Position& pos,
     }
 
     // Prioritise the previous iteration's best move.
+    orderingPosition = &pos;
     orderMoves(moves, preferredMove, &stats, 0, side);
 
     Color nextSide = (side == WHITE) ? BLACK : WHITE;
@@ -2677,7 +2810,9 @@ SearchResult searchAtDepth(Position& pos,
             result.completed = false;
             result.nodes = stats.nodes;
             result.ttHits = stats.ttHits;
+            result.ttProbes = stats.ttProbes;
             result.ttCutoffs = stats.ttCutoffs;
+            result.nullMoveCutoffs = stats.nullMoveCutoffs;
             return result;
         }
 
@@ -2700,7 +2835,9 @@ SearchResult searchAtDepth(Position& pos,
     result.nodes = stats.nodes;
 
     result.ttHits = stats.ttHits;
+    result.ttProbes = stats.ttProbes;
     result.ttCutoffs = stats.ttCutoffs;
+    result.nullMoveCutoffs = stats.nullMoveCutoffs;
 
     return result;
 }
@@ -2713,6 +2850,7 @@ SearchResult searchBestMove(Position& pos,
                             const vector<uint64_t>* gameHistory = nullptr) {
 
     SearchResult finalResult;
+    const auto searchStart = chrono::steady_clock::now();
 
     // Keep a legal fallback in case stop arrives before depth 1 completes.
     vector<Move> rootMoves = getLegalMoves(pos, side);
@@ -2804,6 +2942,20 @@ SearchResult searchBestMove(Position& pos,
 
     }
 
+    const auto searchEnd = chrono::steady_clock::now();
+    finalResult.elapsedMs = chrono::duration<double, milli>(searchEnd - searchStart).count();
+    const double seconds = max(0.000001, finalResult.elapsedMs / 1000.0);
+    finalResult.nodesPerSecond = finalResult.nodes / seconds;
+    finalResult.timePerNodeUs = finalResult.nodes ? (finalResult.elapsedMs * 1000.0 / finalResult.nodes) : 0.0;
+    finalResult.ttHitRate = (finalResult.ttProbes ? 100.0 * finalResult.ttHits / finalResult.ttProbes : 0.0);
+    finalResult.effectiveBranchingFactor = maxDepth > 0 ? pow(static_cast<double>(max<uint64_t>(1, finalResult.nodes)), 1.0 / maxDepth) : 0.0;
+    if (verbose) {
+        cout << "\nSEARCH PROFILE: " << fixed << setprecision(2)
+             << finalResult.elapsedMs << " ms | " << finalResult.nodesPerSecond << " NPS | "
+             << finalResult.timePerNodeUs << " us/node | TT hit rate " << finalResult.ttHitRate
+             << "% | EBF " << finalResult.effectiveBranchingFactor
+             << " | null cutoffs " << finalResult.nullMoveCutoffs << "\n";
+    }
     return finalResult;
 }
 
@@ -2941,6 +3093,76 @@ int runTests() {
         Position symmetric = createStartingPosition();
         bool passed = evaluate(symmetric) == 0;
         cout << "EVALUATION SYMMETRY: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (passed) ++totalPassed; else ++totalFailed;
+    }
+
+    // Tactical regression suite: mate-in-one, in-check evasions, and promotion.
+    {
+        Position matePos{}; Color mateSide;
+        bool parsed = parseFEN(matePos,
+            "7k/8/5KQ1/8/8/8/8/8 w - - 0 1", mateSide);
+        SearchResult mate = parsed ? searchBestMove(matePos, mateSide, 2, false) : SearchResult{};
+        bool passed = parsed && mate.hasBestMove && mate.score > MATE_SCORE - 10;
+        cout << "TACTICAL MATE-IN-ONE: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (passed) ++totalPassed; else ++totalFailed;
+    }
+    {
+        Position checkPos{}; Color checkSide;
+        bool parsed = parseFEN(checkPos,
+            "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1", checkSide);
+        vector<Move> evasions = parsed ? getLegalMoves(checkPos, checkSide) : vector<Move>{};
+        bool passed = parsed && isInCheck(checkPos, checkSide) && !evasions.empty();
+        for (Move m : evasions) {
+            makeMove(checkPos, m, checkSide);
+            passed = passed && !isInCheck(checkPos, checkSide);
+            undoMove(checkPos, m, checkSide);
+        }
+        cout << "TACTICAL FORCED-EVASIONS: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (passed) ++totalPassed; else ++totalFailed;
+    }
+    {
+        Position promoPos{}; Color promoSide;
+        bool parsed = parseFEN(promoPos,
+            "4k3/P7/8/8/8/8/8/4K3 w - - 0 1", promoSide);
+        vector<Move> promoMoves = parsed ? getLegalMoves(promoPos, promoSide) : vector<Move>{};
+        int promotions = 0;
+        for (const Move& m : promoMoves) if (m.promotionPiece != -1) ++promotions;
+        bool passed = parsed && promotions == 4;
+        cout << "TACTICAL PASSED-PAWN PROMOTION: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (passed) ++totalPassed; else ++totalFailed;
+    }
+    {
+        Position rookPos{}; Color rookSide;
+        bool parsed = parseFEN(rookPos,
+            "r3k3/8/8/8/8/8/8/Q3K2R w - - 0 1", rookSide);
+        SearchResult result = parsed ? searchBestMove(rookPos, rookSide, 3, false) : SearchResult{};
+        bool passed = parsed && result.hasBestMove &&
+                      moveToString(result.bestMove) == "a1a8";
+        cout << "TACTICAL HANGING-ROOK: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (passed) ++totalPassed; else ++totalFailed;
+    }
+    {
+        Position forkPos{}; Color forkSide;
+        bool parsed = parseFEN(forkPos,
+            "r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1", forkSide);
+        SearchResult result = parsed ? searchBestMove(forkPos, forkSide, 4, false) : SearchResult{};
+        bool passed = parsed && result.hasBestMove &&
+                      moveToString(result.bestMove) == "b5c7";
+        cout << "TACTICAL KNIGHT-FORK: " << (passed ? "PASS" : "FAIL") << '\n';
+        if (passed) ++totalPassed; else ++totalFailed;
+    }
+    {
+        Position seePos{}; Color seeSide;
+        bool parsed = parseFEN(seePos,
+            "q3k3/8/8/8/8/8/8/R3K3 w - - 0 1", seeSide);
+        int seeValue = -100000;
+        if (parsed) {
+            for (const Move& m : getLegalMoves(seePos, seeSide))
+                if (m.from == A1 && m.to == A8)
+                    seeValue = staticExchangeEvaluation(seePos, m, seeSide);
+        }
+        bool passed = parsed && seeValue >= PIECE_VALUES[QUEEN];
+        cout << "TACTICAL SEE-HANGING-QUEEN: " << (passed ? "PASS" : "FAIL") << '\n';
         if (passed) ++totalPassed; else ++totalFailed;
     }
 
@@ -3363,7 +3585,8 @@ void uciLoop() {
                     searchSide,
                     depth,
                     false,  // Disable human-readable output.
-                    true    // Enable UCI info output.
+                    true,   // Enable UCI info output.
+                    &searchHistory
                 );
 
                 if (result.hasBestMove) {
